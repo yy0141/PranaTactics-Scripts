@@ -1,4 +1,3 @@
-using PranaTactics.Unit;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -12,86 +11,34 @@ namespace PranaTactics.UI.Gameplay
         [SerializeField]
         private DamageVignetteProfile _profile;
 
-        private float _hitTime;
-
-        private float _intensity;
-
-        private UnitBehavior _damagedUnit;
+        private DamageVignettePresenter _presenter;
 
         /// <summary>
-        /// ダメージ通知を購読し、入力を遮らない透明な初期状態にします。
+        /// 描画を開始し、Presenterへ通知の接続を依頼します。
         /// </summary>
         protected override void OnEnable()
         {
             base.OnEnable();
             raycastTarget = false;
-            _intensity = 0f;
-            UnitBehavior.DamageApplied += OnDamageApplied;
-            SetVerticesDirty();
+            _presenter ??= new DamageVignettePresenter(() => _profile, () => Time.unscaledTime, SetVerticesDirty);
+            _presenter.Connect();
         }
 
         /// <summary>
-        /// シーン終了時に購読と被弾状態を解除します。
+        /// 描画を終了し、Presenterが所有する購読を解除します。
         /// </summary>
         protected override void OnDisable()
         {
-            UnitBehavior.DamageApplied -= OnDamageApplied;
-            _damagedUnit = null;
-            _intensity = 0f;
+            _presenter?.Dispose();
             base.OnDisable();
         }
 
         /// <summary>
-        /// ローカルプレイヤーへの敵の攻撃だけを表示し、連続被弾では表示時間を更新します。
-        /// </summary>
-        private void OnDamageApplied(UnitBehavior target, int attackerId)
-        {
-            UnitManager manager = UnitManager.Instance;
-
-            if (_profile == null || manager == null || attackerId < 0 || manager.ControlledUnitId < 0 ||
-                !manager.TryGetUnit(manager.ControlledUnitId, out UnitBehavior localUnit) || target != localUnit ||
-                !manager.TryGetUnit(attackerId, out UnitBehavior attacker) || attacker == target ||
-                attacker.GetTeamId() < 0 || target.GetTeamId() < 0 || attacker.GetTeamId() == target.GetTeamId())
-            {
-                return;
-            }
-
-            _damagedUnit = target;
-            _hitTime = Time.unscaledTime;
-            _intensity = 1f;
-            SetVerticesDirty();
-        }
-
-        /// <summary>
-        /// ポーズ中でも時間経過に応じて縁の赤色を滑らかに消します。
+        /// ポーズ中でも描画用の時間をPresenterへ渡します。
         /// </summary>
         private void Update()
         {
-            if (_intensity <= 0f)
-            {
-                return;
-            }
-
-            UnitManager manager = UnitManager.Instance;
-
-            if (_profile == null)
-            {
-                _intensity = 0f;
-                SetVerticesDirty();
-
-                return;
-            }
-
-            bool isStillLocalUnit = manager != null && _damagedUnit != null &&
-                manager.TryGetUnit(manager.ControlledUnitId, out UnitBehavior localUnit) && localUnit == _damagedUnit;
-            float elapsed = Time.unscaledTime - _hitTime - _profile.HoldDuration;
-
-            _intensity = isStillLocalUnit ? 1f - Mathf.SmoothStep(
-                0f,
-                1f,
-                Mathf.Clamp01(
-                elapsed / _profile.FadeDuration)) : 0f;
-            SetVerticesDirty();
+            _presenter?.Refresh(Time.unscaledTime);
         }
 
         /// <summary>
@@ -101,7 +48,7 @@ namespace PranaTactics.UI.Gameplay
         {
             vertices.Clear();
 
-            if (_profile == null || _intensity <= 0f)
+            if (_profile == null || (_presenter?.Intensity ?? 0.0f) <= 0f)
             {
                 return;
             }
@@ -138,7 +85,7 @@ namespace PranaTactics.UI.Gameplay
             float y = corner < 2 ? rect.yMin + inset : rect.yMax - inset;
             Color tint = _profile.Color;
 
-            tint.a *= _intensity * (1f - ratio) * (1f - ratio);
+            tint.a *= _presenter.Intensity * (1f - ratio) * (1f - ratio);
             vertices.AddVert(new Vector3(x, y, 0f), tint, Vector2.zero);
         }
     }

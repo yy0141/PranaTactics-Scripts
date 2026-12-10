@@ -166,7 +166,7 @@ namespace PranaTactics.Promo
                 Position = new PvPosition { X = position.x, Y = position.y, Z = position.z },
                 Pitch = angles.x,
                 Yaw = angles.y,
-                FieldOfView = _camera.fieldOfView
+                FieldOfView = macroCamera.fieldOfView
             }, System.Array.Empty<PvActor>());
         }
 

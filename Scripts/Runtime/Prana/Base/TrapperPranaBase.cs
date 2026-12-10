@@ -30,19 +30,23 @@ namespace PranaTactics.Prana
         public string TrapId => _placement?.TrapId;
         public Vector2Int PlacementCoordinate => _placement != null ? new Vector2Int(_placement.X, _placement.Y) : default;
         protected int OwnerTeamId => _placement != null ? _placement.OwnerTeamId : -1;
+        protected float PlacementAttackMultiplier => _placement?.WeaponAttackMultiplier ?? 1.0f;
         protected internal TrapperPranamData TrapData => _trapData;
         protected virtual bool RequiresLivingEnemyTarget => true;
+        protected Transform OwnerPranaWorldRoot { get; private set; }
 
         /// <summary>
         /// 設置セルの床面を生成位置として保持し、設置者が撃破されても罠を維持します。
         /// </summary>
-        internal void InitializePlacement(BoardTrapMessage placement, TrapperPranamData data)
+        internal void InitializePlacement(BoardTrapMessage placement, TrapperPranamData data, Transform worldRoot = null)
         {
             _placement = placement;
             _trapData = data;
+            OwnerPranaWorldRoot = worldRoot;
             InitializeIndependentPrana(new PranamContext
             {
                 PlayerId = placement.OwnerId,
+                SourceControl = placement.SourceControl,
                 Id = -1,
                 IsMain = placement.IsMain,
                 PranamNumber = placement.Slot,
@@ -72,7 +76,11 @@ namespace PranaTactics.Prana
                     (target != null && target.GetUnitStatus() != null &&
                     target.GetUnitStatus().IsAlive && target.GetTeamId() != OwnerTeamId))
                 {
-                    ApplyTrapEffect(target);
+                    if (!RequiresLivingEnemyTarget ||
+                        TrapShieldDefense.Prepare(target, transform.position).Count == 0)
+                    {
+                        ApplyTrapEffect(target);
+                    }
                 }
             }
         }

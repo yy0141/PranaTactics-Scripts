@@ -1,9 +1,8 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 
 using PranaTactics.AI.Solo;
-using PranaTactics.Match.Phases;
 using PranaTactics.Settings;
 using PranaTactics.Unit;
 
@@ -15,6 +14,7 @@ namespace PranaTactics.UI.Gameplay
     /// Macro Phase専用UIの表示と決定待ちの案内を制御します。
     /// </summary>
     [DefaultExecutionOrder(100)]
+    [DisallowMultipleComponent]
     public sealed class MacroPlanningUiView : MonoBehaviour
     {
         [SerializeField]
@@ -32,19 +32,7 @@ namespace PranaTactics.UI.Gameplay
         [SerializeField]
         private TMP_Text _acceptLabel;
 
-        private MacroPlanningSession _confirmationSession;
-
-        /// <summary>
-        /// ターゲット指定と観測情報を提供するAI管理です。
-        /// </summary>
-        private SoloAiDirector _aiDirector;
-
-        private bool _isResetConfirmation;
-
-        /// <summary>
-        /// 確認画面を開いた時のターゲット候補です。
-        /// </summary>
-        private int _pendingTargetPlayerId = -1;
+        private MacroPlanningPresenter _presenter;
 
         /// <summary>
         /// 現在、ターゲット指定の枠線を表示しているユニットです。
@@ -74,188 +62,116 @@ namespace PranaTactics.UI.Gameplay
         [SerializeField]
         private TMP_Text _routePreviewText;
 
-        public int PendingTargetPlayerId => _pendingTargetPlayerId;
-        public int TargetConfirmationCount { get; private set; }
+        public int PendingTargetPlayerId => _presenter?.PendingTargetPlayerId ?? -1;
+        public int TargetConfirmationCount => _presenter?.TargetConfirmationCount ?? 0;
+        public bool IsConfirmationOpen => _presenter?.IsConfirmationOpen == true;
+        public bool CanAcceptConfirmation => _presenter?.CanAcceptConfirmation == true;
 
-        public bool IsConfirmationOpen => _confirmationSession != null;
-
-        public bool CanAcceptConfirmation
-        {
-            get
-            {
-                MacroUnitBehavior macro = UnitManager.Instance?.LocalUnit?.GetMacroUnitBehavior();
-
-                if (_pendingTargetPlayerId >= 0)
-                {
-                    return IsConfirmationOpen && _aiDirector != null && _confirmationSession == MatchPhaseManager.Instance?.MacroPlanning &&
-                        !_confirmationSession.IsLocalConfirmed &&
-                        _aiDirector.TryGetMacroTarget(_pendingTargetPlayerId, out UnitBehavior target);
-                }
-
-                return IsConfirmationOpen && macro != null &&
-                    (_isResetConfirmation ? macro.CanResetPath : macro.CanEditPath);
-            }
-        }
-
+        /// <summary>
+        /// 既存ゲームサービスをPresenterへ接続します。
+        /// </summary>
         private void Awake()
         {
-            _aiDirector = SoloAiDirector.EnsureExists();
+            _presenter = new MacroPlanningPresenter(SoloAiDirector.EnsureExists());
             _panel.SetActive(false);
             _confirmationPanel.SetActive(false);
         }
 
+        /// <summary>
+        /// 経路の確認入力を通知します。
+        /// </summary>
         public void OpenConfirmation(bool isReset)
         {
-            MacroPlanningSession session = MatchPhaseManager.Instance?.MacroPlanning;
-
-            if (session == null || session.IsLocalConfirmed)
-            {
-                return;
-            }
-
-            _pendingTargetPlayerId = -1;
-            _confirmationSession = session;
-            _isResetConfirmation = isReset;
-            session.IsPlanningConfirmationOpen = true;
-            _confirmationText.text = isReset
-                ? "移動経路をすべて削除して\n最初の位置に戻りますか？"
-                : "この移動経路で決定しますか？\n決定後は経路を変更できません。";
-            _acceptLabel.text = isReset ? "リセットする" : "決定する";
-            _confirmationPanel.SetActive(true);
+            _presenter.OpenConfirmation(isReset);
+            RenderConfirmation();
         }
 
         /// <summary>
-        /// 右クリックした敵のターゲット指定を確認します。経路の変更は確定後に行います。
+        /// ターゲット指定の確認入力を通知します。
         /// </summary>
         public void OpenTargetConfirmation(UnitBehavior target)
         {
-            MacroPlanningSession session = MatchPhaseManager.Instance?.MacroPlanning;
-            if (_aiDirector == null || target == null || session == null || session.IsLocalConfirmed || IsConfirmationOpen ||
-                !_aiDirector.TryGetMacroTarget(target.PlayerId, out UnitBehavior visibleTarget))
-            {
-                return;
-            }
-
-            _confirmationSession = session;
-            _pendingTargetPlayerId = visibleTarget.PlayerId;
-            _isResetConfirmation = false;
-            session.IsPlanningConfirmationOpen = true;
-            _confirmationText.text = $"敵 {_pendingTargetPlayerId} をターゲットに指定しますか？";
-            _acceptLabel.text = "決定する";
-            _confirmationPanel.SetActive(true);
-            RefreshTargetOutline();
+            _presenter.OpenTargetConfirmation(target);
+            RenderConfirmation();
         }
 
+        /// <summary>
+        /// 確定入力を通知します。
+        /// </summary>
         public void AcceptConfirmation()
         {
-            if (!CanAcceptConfirmation)
-            {
-                return;
-            }
-
-            if (_pendingTargetPlayerId >= 0)
-            {
-                int targetPlayerId = _pendingTargetPlayerId;
-                CloseConfirmation();
-                if (_aiDirector.TryOrderMacroTarget(targetPlayerId))
-                {
-                    TargetConfirmationCount++;
-                }
-                RefreshTargetOutline();
-                return;
-            }
-
-            if (_isResetConfirmation)
-            {
-                UnitManager.Instance.LocalUnit.GetMacroUnitBehavior().ResetPath();
-            }
-            else
-            {
-                _confirmationSession.Confirm();
-            }
-
-            CloseConfirmation();
+            _presenter.AcceptConfirmation();
+            RenderConfirmation();
         }
 
+        /// <summary>
+        /// キャンセル入力を通知します。
+        /// </summary>
         public void CloseConfirmation()
         {
-            if (_confirmationSession != null)
-            {
-                UnitManager.Instance?.LocalUnit?.GetMacroUnitBehavior()?.BlockPlanningInputForCurrentFrame();
-                _confirmationSession.IsPlanningConfirmationOpen = false;
-                _confirmationSession = null;
-            }
-
-            _pendingTargetPlayerId = -1;
-            _confirmationPanel.SetActive(false);
-            RefreshTargetOutline();
+            _presenter?.CloseConfirmation();
+            RenderConfirmation();
         }
 
+        /// <summary>
+        /// 画面終了時に確認状態と描画を復元します。
+        /// </summary>
         private void OnDisable()
         {
             CloseConfirmation();
             ClearTargetOutline();
         }
 
+        /// <summary>
+        /// Presenterの表示判断を描画コンポーネントへ反映します。
+        /// </summary>
         private void Update()
         {
-            MatchPhaseManager manager = MatchPhaseManager.Instance;
-            bool isVisible = manager != null && manager.CurrentPhase == MatchPhase.Macro &&
-                manager.MacroPlanning != null;
-
-            _panel.SetActive(isVisible);
-
-            if (IsConfirmationOpen && (!isVisible || manager.MacroPlanning != _confirmationSession ||
-                manager.MacroPlanning.IsLocalConfirmed ||
-                (_pendingTargetPlayerId >= 0 && (_aiDirector == null || !_aiDirector.TryGetMacroTarget(
-                    _pendingTargetPlayerId, out UnitBehavior pendingTarget)))))
+            _presenter.Refresh();
+            _panel.SetActive(_presenter.IsVisible);
+            if (_presenter.IsVisible)
             {
-                CloseConfirmation();
-            }
-
-            RefreshTargetOutline();
-
-            if (isVisible && _statusText != null)
-            {
-                _statusText.text = manager.MacroPlanning.IsLocalConfirmed
-                    ? "決定済み：他のプレイヤー・AIを待っています"
-                    : "移動経路を選んで決定してください";
-            }
-
-            if (isVisible && _routePreviewText != null)
-            {
-                MacroUnitBehavior macro = UnitManager.Instance?.LocalUnit?.GetMacroUnitBehavior();
-
-                _routePreviewText.text = macro != null && !string.IsNullOrEmpty(macro.RoutePreviewStatus)
-                    ? macro.RoutePreviewStatus
-                    : "マスに重ねて経路を確認・クリックで追加";
-                if (!manager.MacroPlanning.IsLocalConfirmed)
+                if (_statusText != null)
                 {
-                    string targetStatus = _aiDirector != null ? _aiDirector.TargetOrderStatus : string.Empty;
-                    _routePreviewText.text += "\n" + (string.IsNullOrEmpty(targetStatus)
-                        ? "敵のマスを右クリックでAI目標指定"
-                        : targetStatus);
+                    _statusText.text = _presenter.StatusText;
+                }
+
+                if (_routePreviewText != null)
+                {
+                    _routePreviewText.text = _presenter.RoutePreviewText;
                 }
             }
+
+            RenderConfirmation();
         }
+
+        /// <summary>
+        /// 確認パネルとターゲット描画を更新します。
+        /// </summary>
+        private void RenderConfirmation()
+        {
+            _confirmationPanel.SetActive(IsConfirmationOpen);
+            if (_presenter != null)
+            {
+                _confirmationText.text = _presenter.ConfirmationText;
+                _acceptLabel.text = _presenter.AcceptLabel;
+                RefreshTargetOutline();
+            }
+        }
+
         /// <summary>
         /// 確認中はMacroモデルを透過し、確定済みのMacroとMapだけに枠線を適用します。
         /// </summary>
         private void RefreshTargetOutline()
         {
-            MatchPhaseManager phases = MatchPhaseManager.Instance;
-            UnitManager units = UnitManager.Instance;
-            if (_aiDirector == null || phases == null || units == null ||
-                (phases.CurrentPhase != MatchPhase.Macro && phases.CurrentPhase != MatchPhase.Micro))
+            _presenter.GetTargetPresentation(out bool isVisible, out UnitBehavior pending, out UnitBehavior target);
+            if (!isVisible)
             {
                 ClearTargetOutline();
                 return;
             }
 
-            UnitBehavior pending = phases.CurrentPhase == MatchPhase.Macro
-                ? GetVisibleTarget(_pendingTargetPlayerId, units) : null;
             GetTargetPreview().SetModel(pending?.GetMacroUnitBehavior()?.GetModel(), _candidateOpacity);
-            UnitBehavior target = GetVisibleTarget(_aiDirector.OrderedTargetPlayerId, units);
             if (_outlinedTarget != target)
             {
                 ClearConfirmedOutline();
@@ -275,22 +191,6 @@ namespace PranaTactics.UI.Gameplay
                     outline.SetTargetHighlight(true, color, _targetOutlineWidth);
                 }
             }
-        }
-
-        /// <summary>
-        /// 生存し、観測できる敵だけをターゲット表示対象として取得します。
-        /// </summary>
-        private UnitBehavior GetVisibleTarget(int targetId, UnitManager units)
-        {
-            if (units.TryGetUnit(targetId, out UnitBehavior candidate) && candidate != null &&
-                candidate.GetUnitStatus() != null && candidate.GetUnitStatus().IsAlive &&
-                _aiDirector.WorldState.GetContactState(
-                    units.GetTeamId(units.LocalPlayerId), targetId) >= AiContactState.MapTracked)
-            {
-                return candidate;
-            }
-
-            return null;
         }
 
         /// <summary>

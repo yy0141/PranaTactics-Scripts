@@ -70,6 +70,7 @@ namespace PranaTactics.UI.Gameplay
         private Material _material;
         private MacroPlanningSession _session;
         private int _localTeamId = -1;
+        private int _highlightedUnitId = -1;
         private float _nextRefreshTime;
         private MatchPhase _lastPhase;
         private bool _needsRebuild;
@@ -142,6 +143,14 @@ namespace PranaTactics.UI.Gameplay
             if (isMacro)
             {
                 RefreshMacroCamera(units);
+            }
+
+            int highlightedUnitId = units.IsAiSpectatorMode ? units.ControlledUnitId : units.LocalPlayerId;
+            if (_highlightedUnitId != highlightedUnitId)
+            {
+                _highlightedUnitId = highlightedUnitId;
+                _needsRebuild = true;
+                _nextRefreshTime = 0.0f;
             }
 
             if (Time.unscaledTime < _nextRefreshTime && phase == _lastPhase)
@@ -310,15 +319,14 @@ namespace PranaTactics.UI.Gameplay
                 _paths.Add(view.Snapshot);
             }
 
-            int localPlayerId = UnitManager.Instance != null ? UnitManager.Instance.LocalPlayerId : -1;
             _paths.Sort((left, right) =>
             {
-                if (left.PlayerId == localPlayerId)
+                if (left.PlayerId == _highlightedUnitId)
                 {
-                    return right.PlayerId == localPlayerId ? 0 : -1;
+                    return right.PlayerId == _highlightedUnitId ? 0 : -1;
                 }
 
-                return right.PlayerId == localPlayerId ? 1 : left.PlayerId.CompareTo(right.PlayerId);
+                return right.PlayerId == _highlightedUnitId ? 1 : left.PlayerId.CompareTo(right.PlayerId);
             });
             IReadOnlyList<MovementPathSegment> segments = MovementPathLayout.Build(_paths);
             for (int index = 0; index < _paths.Count; index++)
@@ -440,7 +448,7 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         private bool IsPlayerRoute(int playerId)
         {
-            return UnitManager.Instance != null && UnitManager.Instance.LocalPlayerId == playerId;
+            return _highlightedUnitId == playerId;
         }
 
         /// <summary>

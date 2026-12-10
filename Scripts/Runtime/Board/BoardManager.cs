@@ -26,21 +26,6 @@ namespace PranaTactics.Board
         private const float k_MapBoardXOffset = 3000.0f;
 
         /// <summary>
-        /// ヘックスセル間の水平方向の間隔に適用する倍率です。
-        /// </summary>
-        private const float k_HorizontalSpacingMultiplier = 0.95f;
-
-        /// <summary>
-        /// ヘックスセル間の垂直方向の間隔に適用する倍率です。
-        /// </summary>
-        private const float k_VerticalSpacingMultiplier = 1.8f;
-
-        /// <summary>
-        /// ヘックスセルの配置間隔を計算するために使用する角度です。
-        /// </summary>
-        private const float k_HexagonAngleDegrees = 60.0f;
-
-        /// <summary>
         /// 生成するヘックスセルのY軸回転角度です。
         /// </summary>
         private const float k_HexagonRotationY = 90.0f;
@@ -53,7 +38,7 @@ namespace PranaTactics.Board
         /// <summary>
         /// マップ用ヘックスセルのY方向スケールです。
         /// </summary>
-        private const float k_MapCellHeightScale = 5.0f;
+        private const float k_MapCellHeightScale = k_MacroPhaseCellHeightScale;
 
         /// <summary>
         /// ミニマップカメラのX軸回転角度です。
@@ -89,10 +74,21 @@ namespace PranaTactics.Board
         };
 
         /// <summary>
-        /// ボードの構成情報とヘックスセルのPrefabを保持するデータです。
+        /// シーンで使用する対戦フィールドです。
+        /// </summary>
+        [SerializeField]
+        private FieldDefinition _field;
+
+        /// <summary>
+        /// フィールド定義を使わないシーンの盤面設定です。
         /// </summary>
         [SerializeField]
         private BoardData _boardDataAsset;
+
+        private GameObject _fieldTerrain;
+        private Transform _fieldProjection;
+
+        public FieldDefinition Field => _field;
 
         /// <summary>
         /// マクロ・フェイズ用ヘックスセルの親オブジェクトです。
@@ -155,6 +151,16 @@ namespace PranaTactics.Board
         private bool _hasMacroCameraBounds;
 
         /// <summary>
+        /// マクロ専用の地図と高さ表示を管理します。
+        /// </summary>
+        private MacroBoardPresentation _macroPresentation;
+
+        /// <summary>
+        /// 全体マップとミニマップで共有する地図と、全体マップ専用の高さ文字です。
+        /// </summary>
+        private MacroBoardPresentation _mapPresentation;
+
+        /// <summary>
         /// ミクロ・フェイズ用ヘックスセルを座標ごとに保持します。
         /// </summary>
         private readonly Dictionary<Vector2Int, HexCell>
@@ -171,9 +177,28 @@ namespace PranaTactics.Board
             get; private set;
         }
 
+        /// <summary>
+        /// 現在のボードの配置間隔を使用してマス数をワールド距離へ変換します。
+        /// </summary>
+        /// <param name="cellCount">
+        /// 原点からの射程を表すマス数です。
+        /// </param>
+        public float CellsToDistance(float cellCount)
+        {
+            if (_boardData == null)
+            {
+                throw new InvalidOperationException("ボードを初期化してから射程を計算してください。");
+            }
+
+            return BoardCellGeometry.CellsToDistance(cellCount, _boardData.Scale);
+        }
+
         public event Action BoardCreated;
 
         public BoardTrapManager Traps { get; private set; }
+        public BoardDecoyManager Decoys { get; private set; }
+        public BoardRadarManager Radars { get; private set; }
+        public BoardAccelerationManager Acceleration { get; private set; }
 
         /// <summary>
         /// BoardManagerのシングルトンインスタンスを設定します。
@@ -192,6 +217,21 @@ namespace PranaTactics.Board
             if (Traps == null)
             {
                 Traps = gameObject.AddComponent<BoardTrapManager>();
+            }
+            Decoys = GetComponent<BoardDecoyManager>();
+            if (Decoys == null)
+            {
+                Decoys = gameObject.AddComponent<BoardDecoyManager>();
+            }
+            Radars = GetComponent<BoardRadarManager>();
+            if (Radars == null)
+            {
+                Radars = gameObject.AddComponent<BoardRadarManager>();
+            }
+            Acceleration = GetComponent<BoardAccelerationManager>();
+            if (Acceleration == null)
+            {
+                Acceleration = gameObject.AddComponent<BoardAccelerationManager>();
             }
             if (GetComponent<MovementPathView>() == null)
             {
@@ -217,10 +257,13 @@ namespace PranaTactics.Board
         /// <param name="network">
         /// ボード生成処理を同期するネットワーク実装です。
         /// </param>
+        /// <param name="boardData">
+        /// 使用するボード設定です。省略時はInspectorの設定を使用します。
+        /// </param>
         /// <exception cref="ArgumentNullException">
         /// <paramref name="network"/>が<c>null</c>の場合に発生します。
         /// </exception>
-        public void Initialize(IBoardNetwork network)
+        public void Initialize(IBoardNetwork network, BoardData boardData = null)
         {
             if (network == null)
             {
@@ -229,7 +272,19 @@ namespace PranaTactics.Board
 
             _network = network;
 
-            GameDataRepository.Instance.SetBoardData(_boardDataAsset);
+            if (_field != null &&
+                (_field.BoardData == null || _field.TerrainPrefab == null || _field.MapProjectionPrefab == null))
+            {
+                throw new InvalidOperationException($"{_field.name} の盤面・地形・地図Prefabを設定してください。");
+            }
+
+            BoardData selectedBoard = _field != null ? _field.BoardData : boardData ?? _boardDataAsset;
+            if (_field != null && boardData != null && boardData != selectedBoard)
+            {
+                throw new InvalidOperationException($"{_field.name} に別の盤面を組み合わせることはできません。");
+            }
+
+            GameDataRepository.Instance.SetBoardData(selectedBoard);
 
             _boardData = GameDataRepository.Instance.GetBoardData();
             _hexagonMap = GameDataRepository.Instance.GetHexagonMap();
@@ -268,7 +323,12 @@ namespace PranaTactics.Board
         /// </summary>
         private void ClearBoard()
         {
+            _macroPresentation?.Clear();
+            _mapPresentation?.Clear();
             Traps?.ClearTraps();
+            Decoys?.ClearDecoys();
+            Radars?.ClearRadars();
+            Acceleration?.ClearAcceleration();
             _hasMacroCameraBounds = false;
             DestroyChildren(_macroPhaseHexagonRoot);
             DestroyChildren(_microPhaseHexagonRoot);
@@ -310,18 +370,16 @@ namespace PranaTactics.Board
             }
 
             ClearBoard();
+            Transform mapSource = GetOrCreateFieldProjection();
 
             int height = _hexagonMap.Count;
             int width = _hexagonMap[0].Count;
 
             float horizontalDistance =
-                _boardData.Scale *
-                k_HorizontalSpacingMultiplier;
+                BoardCellGeometry.GetHorizontalSpacing(_boardData.Scale);
 
             float verticalDistance =
-                _boardData.Scale *
-                Mathf.Sin(k_HexagonAngleDegrees) *
-                k_VerticalSpacingMultiplier;
+                BoardCellGeometry.GetVerticalSpacing(_boardData.Scale);
 
             for (int yIndex = 0; yIndex < height; yIndex++)
             {
@@ -368,11 +426,97 @@ namespace PranaTactics.Board
                 }
             }
 
+            RefreshPresentation(mapSource);
+
             _centerCoordinate = CalculateCenterCoordinate();
 
             SetMinimapCamera();
 
             BoardCreated?.Invoke();
+        }
+
+        /// <summary>
+        /// フィールドの地形と地図投影元を初回の盤面生成時に配置します。
+        /// </summary>
+        private Transform GetOrCreateFieldProjection()
+        {
+            if (_field == null)
+            {
+                foreach (GameObject root in gameObject.scene.GetRootGameObjects())
+                {
+                    if (root.name == "Map-Buildings" && root.activeInHierarchy)
+                    {
+                        return root.transform;
+                    }
+                }
+                return null;
+            }
+
+            if (_fieldTerrain == null)
+            {
+                _fieldTerrain = Instantiate(_field.TerrainPrefab, Vector3.zero, Quaternion.identity, transform);
+            }
+            if (_fieldProjection == null)
+            {
+                _fieldProjection = Instantiate(_field.MapProjectionPrefab,
+                    Vector3.right * k_MapBoardXOffset, Quaternion.identity, transform).transform;
+            }
+            Physics.SyncTransforms();
+            return _fieldProjection;
+        }
+
+        /// <summary>
+        /// 全体マップ座標に配置された地形から、共通のマクロ・ミニマップ・全体マップを再生成します。
+        /// </summary>
+        /// <param name="mapSource">
+        /// 描画を平面地図へ置き換える地形です。未指定時はマスの床データを使用します。
+        /// </param>
+        public void RefreshPresentation(Transform mapSource)
+        {
+            if (_macroPresentation == null)
+            {
+                _macroPresentation = gameObject.AddComponent<MacroBoardPresentation>();
+            }
+
+            _macroPresentation.Initialize(_macroPhaseHexCells, mapSource,
+                Vector3.right * (k_MacroPhaseBoardXOffset - k_MapBoardXOffset));
+
+            if (_mapPresentation == null)
+            {
+                var owner = new GameObject("Tactical City Presentation");
+                owner.transform.SetParent(transform, false);
+                _mapPresentation = owner.AddComponent<MacroBoardPresentation>();
+            }
+
+            Camera fullMapCamera = _minimapCameraObject != null ? _minimapCameraObject.GetComponent<Camera>() : null;
+            _mapPresentation.Initialize(_mapHexCells, mapSource,
+                Vector3.zero, true, fullMapCamera);
+        }
+
+        public bool AreMacroHeightsVisible => _macroPresentation != null && _macroPresentation.AreHeightsVisible;
+
+        /// <summary>
+        /// マクロ地図の屋根高さ表示を切り替えます。
+        /// </summary>
+        public void ToggleMacroHeights()
+        {
+            _macroPresentation?.ToggleHeights();
+        }
+
+        /// <summary>
+        /// 全体マップ専用の屋根高さ表示を切り替えます。
+        /// </summary>
+        public void ToggleMapHeights()
+        {
+            _mapPresentation?.ToggleHeights();
+        }
+
+        /// <summary>
+        /// マクロカメラの移動後に高さ文字の画面サイズを補正します。
+        /// </summary>
+        public void UpdateMacroHeightScale(Camera camera, float zoomOut)
+        {
+            _macroPresentation?.UpdateHeightLabelScale(camera, zoomOut);
         }
 
         /// <summary>
@@ -531,6 +675,16 @@ namespace PranaTactics.Board
                     prefab.transform.localScale.y,
                     _boardData.Scale);
 
+            if (_boardData.SurfaceData != null &&
+                _boardData.SurfaceData.TryGetHeight(_boardData.BoardJson, coordinate, out float surfaceHeight))
+            {
+                MeshFilter filter = prefab.GetComponent<MeshFilter>();
+                if (filter != null && filter.sharedMesh != null && filter.sharedMesh.bounds.max.y > 0.0001f)
+                {
+                    scale.y = (surfaceHeight - position.y) / filter.sharedMesh.bounds.max.y;
+                }
+            }
+
             HexCell cell = CreateHexCell(
                 prefab,
                 _microPhaseHexagonRoot.transform,
@@ -590,6 +744,7 @@ namespace PranaTactics.Board
 
             if (cell != null)
             {
+                cell.SetOutlineEnabled(false);
                 _mapHexCells.Add(coordinate, cell);
             }
         }
@@ -1026,6 +1181,28 @@ namespace PranaTactics.Board
             return GetHexCellPosition(
                 _microPhaseHexCells,
                 new Vector2Int(x, y));
+        }
+
+        /// <summary>
+        /// 指定マスの設置位置を、焼き込み済みの地形高を優先して取得します。
+        /// </summary>
+        internal bool TryGetMicroPhaseSurfacePosition(Vector2Int coordinate, out Vector3 position)
+        {
+            position = default;
+            if (!_microPhaseHexCells.TryGetValue(coordinate, out HexCell cell) || cell == null)
+            {
+                return false;
+            }
+
+            BoardSurfaceData surfaces = _boardData != null ? _boardData.SurfaceData : null;
+            if (surfaces != null && surfaces.TryGetHeight(_boardData.BoardJson, coordinate, out float height))
+            {
+                position = cell.transform.position;
+                position.y = height;
+                return true;
+            }
+
+            return cell.TryGetSurfacePosition(out position);
         }
 
         /// <summary>

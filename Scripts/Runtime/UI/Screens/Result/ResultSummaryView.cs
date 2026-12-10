@@ -1,5 +1,4 @@
 using System;
-using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -34,27 +33,20 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         [SerializeField]
         private TeamRow[] _rows;
-        /// <summary>
-        /// 確定結果です。
-        /// </summary>
-        private MatchResultSnapshot _result;
-        /// <summary>
-        /// 一覧の先頭位置です。
-        /// </summary>
-        private int _offset;
+        private ResultSummaryPresenter _presenter;
 
-        public string RangeLabel => _result == null || _result.Teams.Count == 0 ? "—" : $"{_offset + 1:00}–{Mathf.Min(_offset + _rows.Length, _result.Teams.Count):00} / {_result.Teams.Count:00} TEAMS";
+        public string RangeLabel => _presenter?.RangeLabel ?? "—";
 
         /// <summary>
         /// 自チームの集計値と勝敗色を反映します。
         /// </summary>
         public void Bind(MatchResultSnapshot result)
         {
-            _result = result;
-            TeamResult local = result?.Teams.FirstOrDefault(team => team.TeamId == result.LocalTeamId);
-            _outcome.text = result == null ? "RESULT" : result.Outcome.ToString().ToUpperInvariant();
-            _outcome.color = result == null || result.Outcome == MatchOutcome.Victory
-                ? ResultTeamStyle.GetColor(0) : result.Outcome == MatchOutcome.Defeat ? ResultTeamStyle.GetColor(1) : ResultTeamStyle.GetColor(2);
+            _presenter ??= new ResultSummaryPresenter(_rows.Length);
+            _presenter.Bind(result);
+            TeamResult local = _presenter.LocalTeam;
+            _outcome.text = _presenter.OutcomeText;
+            _outcome.color = ResultTeamStyle.GetColor(_presenter.OutcomeStyle);
             _localTeam.text = local == null ? "YOUR TEAM / —" : $"YOUR TEAM / {ResultTeamStyle.GetName(local.TeamId)}";
             _values[0].text = local?.DefeatScore.ToString() ?? "—";
             _values[1].text = local?.SurvivalBonus.ToString() ?? "—";
@@ -68,8 +60,8 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         public void StepRows(int direction)
         {
-            int lastPage = _result == null ? 0 : Mathf.Max(0, (_result.Teams.Count - 1) / _rows.Length);
-            _offset = Mathf.Clamp(_offset / _rows.Length + direction, 0, lastPage) * _rows.Length;
+            _presenter ??= new ResultSummaryPresenter(_rows.Length);
+            _presenter.StepRows(direction);
             RefreshRows();
         }
 
@@ -78,21 +70,20 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void RefreshRows()
         {
+            _presenter ??= new ResultSummaryPresenter(_rows.Length);
             for (int index = 0; index < _rows.Length; index++)
             {
                 TeamRow row = _rows[index];
-                int position = _offset + index;
-                bool exists = _result != null && position < _result.Teams.Count;
+                bool exists = _presenter.TryGetRow(index, out TeamResult team);
                 row.Root.SetActive(exists);
                 if (!exists)
                 {
                     continue;
                 }
-                TeamResult team = _result.Teams[position];
-                row.Background.color = ResultTeamStyle.GetRowColor(team.TeamId, team.TeamId == _result.LocalTeamId);
+                row.Background.color = ResultTeamStyle.GetRowColor(team.TeamId, team.TeamId == _presenter.LocalTeamId);
                 row.Accent.color = ResultTeamStyle.GetColor(team.TeamId);
                 row.Rank.text = $"{team.Rank:00}";
-                row.Team.text = $"TEAM {ResultTeamStyle.GetName(team.TeamId)}" + (team.TeamId == _result.LocalTeamId ? "  / YOU" : string.Empty);
+                row.Team.text = $"TEAM {ResultTeamStyle.GetName(team.TeamId)}" + (team.TeamId == _presenter.LocalTeamId ? "  / YOU" : string.Empty);
                 row.Defeat.text = team.DefeatScore.ToString();
                 row.Bonus.text = team.SurvivalBonus.ToString();
                 row.Total.text = team.Total.ToString();

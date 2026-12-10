@@ -1,3 +1,5 @@
+using UnityEngine;
+
 namespace PranaTactics.Prana
 {
     /// <summary>
@@ -9,5 +11,19 @@ namespace PranaTactics.Prana
     /// </remarks>
     public sealed class AttackerPrana : AttackerPranaBase
     {
+        /// <summary>
+        /// 武器につながった斬撃VFXと、その軌道上の接触処理を開始します。
+        /// </summary>
+        protected override void OnInitialized()
+        {
+            base.OnInitialized();
+            AttackerSlashVfx slash = GetComponent<AttackerSlashVfx>();
+            if (slash == null)
+            {
+                throw new MissingComponentException("AttackerにはAttackerSlashVfxが必要です。");
+            }
+
+            slash.Initialize(this, Context);
+        }
     }
 }

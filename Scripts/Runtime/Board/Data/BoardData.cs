@@ -21,6 +21,14 @@ namespace PranaTactics.Board
         private TextAsset _boardJson;
 
         /// <summary>
+        /// 実地形に合わせた接地高です。未設定の盤面では従来のPrefab高を使用します。
+        /// </summary>
+        [SerializeField]
+        private BoardSurfaceData _surfaceData;
+
+        public BoardSurfaceData SurfaceData => _surfaceData;
+
+        /// <summary>
         /// 高さ0のヘックスセルとして使用するPrefabです。
         /// </summary>
         [SerializeField]

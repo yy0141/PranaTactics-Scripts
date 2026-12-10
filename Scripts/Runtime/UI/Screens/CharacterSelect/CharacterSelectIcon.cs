@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.UI;
 
 using PranaTactics.Core;
 using PranaTactics.UI;
@@ -53,6 +54,24 @@ namespace PranaTactics.UI.Screens
             {
                 return _characterData;
             }
+        }
+
+        /// <summary>
+        /// 表示枠へキャラクターを割り当て、前のページの検索結果と選択表示を解除します。
+        /// </summary>
+        public void BindCharacter(UnitParams character)
+        {
+            _characterData = character;
+            _characterName = character != null ? character.UnitName : string.Empty;
+            gameObject.name = _characterName;
+            Image image = GetComponent<Image>();
+            if (image != null)
+            {
+                image.sprite = character != null ? character.GameplaySprite : null;
+                image.enabled = image.sprite != null;
+            }
+
+            ForceDeselect();
         }
 
         /// <summary>

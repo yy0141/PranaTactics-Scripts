@@ -30,52 +30,24 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private CharacterSelectIcon _currentIcon;
 
-        /// <summary>
-        /// キャラクターが選択済みかどうかです。
-        /// </summary>
-        private bool _isCharacterSelected;
+        private readonly CharacterSelectionPresenter _presenter = new();
 
-        /// <summary>
-        /// Ready確定によってキャラクター選択が
-        /// ロックされているかどうかです。
-        /// </summary>
-        private bool _isReadySelectionLocked;
+        public bool IsCharacterSelected => _presenter.IsSelected;
+        public bool IsReadySelectionLocked => _presenter.IsReady;
+        public bool CanSelectCharacter => _presenter.CanSelect;
+        public virtual bool CanStartGame => _presenter.IsSelected;
 
-        public bool IsCharacterSelected
+        public event Action<bool> CharacterSelectionStateChanged
         {
-            get
-            {
-                return _isCharacterSelected;
-            }
+            add => _presenter.SelectionChanged += value;
+            remove => _presenter.SelectionChanged -= value;
         }
 
-        public bool IsReadySelectionLocked
+        public event Action<bool> ReadyStateChanged
         {
-            get
-            {
-                return _isReadySelectionLocked;
-            }
+            add => _presenter.ReadyChanged += value;
+            remove => _presenter.ReadyChanged -= value;
         }
-
-        public bool CanSelectCharacter
-        {
-            get
-            {
-                return !_isReadySelectionLocked;
-            }
-        }
-
-        public virtual bool CanStartGame
-        {
-            get
-            {
-                return _isCharacterSelected;
-            }
-        }
-
-        public event Action<bool> CharacterSelectionStateChanged;
-
-        public event Action<bool> ReadyStateChanged;
 
         /// <summary>
         /// 現在有効なUIManagerとして登録します。
@@ -202,24 +174,7 @@ namespace PranaTactics.UI.Screens
         public void SetCharacterSelected(
             bool isSelected)
         {
-            if (_isCharacterSelected ==
-                isSelected)
-            {
-                return;
-            }
-
-            _isCharacterSelected =
-                isSelected;
-
-            if (!_isCharacterSelected &&
-                _isReadySelectionLocked)
-            {
-                SetReadySelectionLocked(
-                    false);
-            }
-
-            CharacterSelectionStateChanged?.Invoke(
-                _isCharacterSelected);
+            _presenter.SetSelected(isSelected);
         }
 
         /// <summary>
@@ -231,29 +186,10 @@ namespace PranaTactics.UI.Screens
         public void SetReadySelectionLocked(
             bool isLocked)
         {
-            if (isLocked &&
-                !CanStartGame)
+            if (!_presenter.SetReady(isLocked, CanStartGame))
             {
-                Debug.LogWarning(
-                    $"{GetType().Name}: " +
-                    "キャラクターが選択されていないため、" +
-                    "Ready状態にできません。",
-                    this);
-
-                return;
+                Debug.LogWarning($"{GetType().Name}: キャラクターが選択されていないため、Ready状態にできません。", this);
             }
-
-            if (_isReadySelectionLocked ==
-                isLocked)
-            {
-                return;
-            }
-
-            _isReadySelectionLocked =
-                isLocked;
-
-            ReadyStateChanged?.Invoke(
-                _isReadySelectionLocked);
         }
 
         /// <summary>
@@ -292,7 +228,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         public void ClearSelection()
         {
-            if (_isReadySelectionLocked)
+            if (_presenter.IsReady)
             {
                 Debug.LogWarning(
                     $"{GetType().Name}: " +
@@ -330,48 +266,5 @@ namespace PranaTactics.UI.Screens
             ClearSelection();
         }
 
-        /// <summary>
-        /// キャラクター選択済み状態を設定します。
-        /// </summary>
-        [Obsolete(
-            "Use SetCharacterSelected instead.")]
-        public void SetIsSelectedCharacter(
-            bool value)
-        {
-            SetCharacterSelected(
-                value);
-        }
-
-        /// <summary>
-        /// キャラクター選択済み状態を取得します。
-        /// </summary>
-        [Obsolete(
-            "Use IsCharacterSelected instead.")]
-        public bool GetIsSelectedCharacter()
-        {
-            return IsCharacterSelected;
-        }
-
-        /// <summary>
-        /// Ready確定状態を設定します。
-        /// </summary>
-        [Obsolete(
-            "Use SetReadySelectionLocked instead.")]
-        public void SetIsClickedReadyUpButton(
-            bool value)
-        {
-            SetReadySelectionLocked(
-                value);
-        }
-
-        /// <summary>
-        /// Ready確定状態を取得します。
-        /// </summary>
-        [Obsolete(
-            "Use IsReadySelectionLocked instead.")]
-        public bool GetIsClickedReadyUpButton()
-        {
-            return IsReadySelectionLocked;
-        }
     }
 }

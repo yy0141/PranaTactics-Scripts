@@ -1,5 +1,6 @@
 using UnityEngine;
 
+using PranaTactics.AI.Operator;
 using PranaTactics.UI.Screens;
 
 namespace PranaTactics.Match.Phases
@@ -54,6 +55,10 @@ namespace PranaTactics.Match.Phases
             }
 
             Instance = this;
+            if (!TryGetComponent<OperatorDirector>(out _))
+            {
+                gameObject.AddComponent<OperatorDirector>();
+            }
         }
 
         /// <summary>

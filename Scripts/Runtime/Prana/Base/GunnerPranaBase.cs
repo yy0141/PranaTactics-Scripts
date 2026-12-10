@@ -91,6 +91,8 @@ namespace PranaTactics.Prana
         protected Vector3 _direction =
             Vector3.zero;
 
+        private bool _hasCheckedAiLaunch;
+
         /// <summary>
         /// プラーナが生成されてからの経過時間です。
         /// </summary>
@@ -419,6 +421,23 @@ namespace PranaTactics.Prana
                 return;
             }
 
+            if (IsPalmLaunchPending())
+            {
+                return;
+            }
+
+            if (!_hasCheckedAiLaunch && SourceControl == 0)
+            {
+                _hasCheckedAiLaunch = true;
+                if (!AiProjectileClearance.HasClearPath(transform.position, _direction,
+                        Vector3.Distance(transform.position, _targetPosition),
+                        AiProjectileClearance.GetProbeRadius(GetComponent<Collider>())))
+                {
+                    DestroyLocally();
+                    return;
+                }
+            }
+
             _time +=
                 Time.deltaTime;
 
@@ -434,7 +453,7 @@ namespace PranaTactics.Prana
         protected void SendThreat(
             bool isTracking)
         {
-            if (Context == null)
+            if (_isFinished || HasPendingPalmLaunch || Context == null)
             {
                 return;
             }
@@ -501,6 +520,7 @@ namespace PranaTactics.Prana
             ThreatData threatData =
                 new()
                 {
+                    Projectile = gameObject,
                     AttackerPlayerId =
                         Context.PlayerId,
 

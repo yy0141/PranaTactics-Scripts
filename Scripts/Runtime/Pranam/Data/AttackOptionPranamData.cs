@@ -41,9 +41,10 @@ namespace PranaTactics.Pranam
         private float _angle;
 
         /// <summary>
-        /// 攻撃判定の直径または攻撃可能距離です。
+        /// 原点からの攻撃可能距離を表すマス数です。
         /// </summary>
         [Min(0.0f)]
+        [Tooltip("射程をマス数で指定します。小数も使用できます。実距離はボードの配置間隔から計算します。")]
         [SerializeField]
         private float _diameter;
 

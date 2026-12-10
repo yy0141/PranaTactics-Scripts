@@ -158,12 +158,18 @@ namespace PranaTactics.Match.Phases
             }
 
             MacroPlanningSession planning = MatchPhaseManager.Instance?.MacroPlanning;
+            bool isAiPlanningComplete = SoloAiDirector.IsMacroPlanningComplete;
+            if (planning != null && !planning.IsLocalConfirmed && isAiPlanningComplete &&
+                UnitManager.Instance?.IsAiSpectatorMode == true)
+            {
+                planning.Confirm();
+            }
 
             planning?.RefreshConfirmation();
 
             if (planning == null || !planning.CanAdvance ||
                 (!GameFlowManager.Instance.IsTimeEnded &&
-                 !planning.AreAllConfirmed(SoloAiDirector.IsMacroPlanningComplete, IsPlayerInactive)))
+                 !planning.AreAllConfirmed(isAiPlanningComplete, IsPlayerInactive)))
             {
                 return;
             }
@@ -207,6 +213,11 @@ namespace PranaTactics.Match.Phases
             if (MatchPhaseManager.Instance != null)
             {
                 MatchPhaseManager.Instance.MacroPlanning = null;
+            }
+
+            if (UnitManager.Instance?.IsAiSpectatorMode == true)
+            {
+                return;
             }
 
             if (UnitManager.Instance == null)

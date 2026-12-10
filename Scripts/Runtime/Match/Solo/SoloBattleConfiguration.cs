@@ -125,6 +125,42 @@ namespace PranaTactics.Match.Solo
         }
 
         /// <summary>
+        /// 敵編成と難易度を維持し、味方だけをプレイヤーが保存した4人へ置き換えます。
+        /// </summary>
+        public SoloBattleConfiguration WithPlayerFormation(IReadOnlyList<string> members)
+        {
+            if (members == null || members.Count != 4)
+            {
+                throw new ArgumentException("プレイヤーを含め4人の編成が必要です。", nameof(members));
+            }
+
+            var unique = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string member in members)
+            {
+                if (string.IsNullOrWhiteSpace(member) || !unique.Add(member))
+                {
+                    throw new ArgumentException("編成には重複のないキャラ名が必要です。", nameof(members));
+                }
+            }
+
+            var allies = new List<SoloBattleMember>();
+            for (int index = 1; index < members.Count; index++)
+            {
+                allies.Add(new SoloBattleMember(
+                    members[index],
+                    new SoloUnitStats(null, null, null)));
+            }
+
+            var teams = new List<SoloBattleTeam> { new SoloBattleTeam(0, Teams[0].Color, allies) };
+            for (int index = 1; index < Teams.Count; index++)
+            {
+                teams.Add(Teams[index]);
+            }
+
+            return new SoloBattleConfiguration(teams, PlayerStats, new List<SoloBattleMember>(), EnemyAi);
+        }
+
+        /// <summary>
         /// プレイヤーと他の味方に重ならない代替キャラクターを取得します。
         /// </summary>
         private SoloBattleMember FindAllySubstitute(string playerCharacter)

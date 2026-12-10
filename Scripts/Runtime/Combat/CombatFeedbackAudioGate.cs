@@ -10,7 +10,7 @@ namespace PranaTactics.Combat
         /// <summary>
         /// 次の演出更新で評価する結果です。
         /// </summary>
-        private CombatFeedbackKind? _pendingKind;
+        private CombatFeedbackResult? _pendingResult;
 
         /// <summary>
         /// 通常音を次に開始できる時刻です。
@@ -25,16 +25,16 @@ namespace PranaTactics.Combat
         /// <summary>
         /// 同一更新内の候補を、重要度の高い結果へ集約します。
         /// </summary>
-        public void Submit(CombatFeedbackKind kind)
+        public void Submit(CombatFeedbackResult result)
         {
-            if (!Enum.IsDefined(typeof(CombatFeedbackKind), kind))
+            if (!Enum.IsDefined(typeof(CombatFeedbackKind), result.Kind))
             {
                 return;
             }
 
-            if (!_pendingKind.HasValue || kind > _pendingKind.Value)
+            if (!_pendingResult.HasValue || result.Kind > _pendingResult.Value.Kind)
             {
-                _pendingKind = kind;
+                _pendingResult = result;
             }
         }
 
@@ -45,14 +45,14 @@ namespace PranaTactics.Combat
         /// 省略した結果は後から再生せず、再生期限も延長しません。
         /// 再生に成功した場合だけ<see cref="Commit"/>を呼び出します。
         /// </remarks>
-        public bool TryTake(double now, out CombatFeedbackKind kind)
+        public bool TryTake(double now, out CombatFeedbackResult result)
         {
-            kind = _pendingKind ?? CombatFeedbackKind.PranaHit;
-            bool hasCandidate = _pendingKind.HasValue;
-            _pendingKind = null;
+            result = _pendingResult.GetValueOrDefault();
+            bool hasCandidate = _pendingResult.HasValue;
+            _pendingResult = null;
 
             return hasCandidate && !double.IsNaN(now) && !double.IsInfinity(now) &&
-                now >= (kind == CombatFeedbackKind.Elimination
+                now >= (result.Kind == CombatFeedbackKind.Elimination
                     ? _nextEliminationTime
                     : _nextHitTime);
         }
@@ -60,16 +60,20 @@ namespace PranaTactics.Combat
         /// <summary>
         /// 実際に開始した音から次の再生可能時刻を設定します。
         /// </summary>
+        /// <param name="playbackDuration">
+        /// 撃破音を通常確認音から保護する、ピッチ補正後の再生秒数です。
+        /// </param>
         public void Commit(
             double now,
             CombatFeedbackKind kind,
             double hitInterval,
-            double eliminationInterval)
+            double eliminationInterval,
+            double playbackDuration = 0.0)
         {
             if (kind == CombatFeedbackKind.Elimination)
             {
                 _nextEliminationTime = now + Math.Max(0.0, eliminationInterval);
-                _nextHitTime = _nextEliminationTime;
+                _nextHitTime = now + Math.Max(Math.Max(0.0, playbackDuration), Math.Max(0.0, eliminationInterval));
             }
             else
             {
@@ -80,9 +84,22 @@ namespace PranaTactics.Combat
         /// <summary>
         /// 操作対象や試合状態の変更時に一時状態を破棄します。
         /// </summary>
-        public void Reset()
+        /// <param name="preserveElimination">
+        /// フェイズ終了時に確定済みの撃破結果と再生保護期間を保持する場合はtrueです。
+        /// </param>
+        public void Reset(bool preserveElimination = false)
         {
-            _pendingKind = null;
+            if (preserveElimination)
+            {
+                if (_pendingResult.HasValue && _pendingResult.Value.Kind != CombatFeedbackKind.Elimination)
+                {
+                    _pendingResult = null;
+                }
+
+                return;
+            }
+
+            _pendingResult = null;
             _nextHitTime = double.NegativeInfinity;
             _nextEliminationTime = double.NegativeInfinity;
         }

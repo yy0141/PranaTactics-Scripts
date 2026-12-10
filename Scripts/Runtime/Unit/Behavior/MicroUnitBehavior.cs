@@ -12,11 +12,14 @@ using PranaTactics.GameFlow;
 using PranaTactics.Match;
 using PranaTactics.Match.Phases;
 using PranaTactics.Networking;
+using PranaTactics.Prana;
 using PranaTactics.Pranam;
 using PranaTactics.Settings;
 using PranaTactics.UI.Gameplay;
 using PranaTactics.UI.Screens;
+#if !EOS_DISABLE
 using PranaTactics.Unit.Networking.EOS;
+#endif
 using PranaTactics.Unit.Movement;
 using PranaTactics.Unit.Presentation;
 
@@ -45,21 +48,98 @@ namespace PranaTactics.Unit
         private const float k_ArrivalThreshold = 0.05f;
 
         /// <summary>
+        /// 地形に阻まれた移動要求を再試行する間隔です。
+        /// </summary>
+        private const double k_TerrainMoveRetrySeconds = 0.25;
+
+        /// <summary>
+        /// 弾道を外れるのに必要な移動距離へ、余裕があれば加えるマス数です。
+        /// </summary>
+        private const float k_AutoEvasionExtraCells = 0.3f;
+
+        private Camera _attackCaptureCamera;
+        private bool _isAttackCaptureViewActive;
+
+        internal bool HasAttackCaptureCamera => _attackCaptureCamera != null;
+        internal Camera ActiveAttackCaptureCamera => _isAttackCaptureViewActive ? _attackCaptureCamera : null;
+
+        /// <summary>
+        /// 撮影カメラを関連付け、撮影対象の間だけ一人称の攻撃表示を有効にします。
+        /// </summary>
+        internal void SetAttackCaptureCamera(Camera camera, bool isViewed)
+        {
+            _attackCaptureCamera = camera;
+            _isAttackCaptureViewActive = isViewed;
+        }
+
+        /// <summary>
         /// 発射準備中のShooter弾を保持します。
         /// </summary>
         private readonly HashSet<UnityEngine.Object> _preparingShooterProjectiles = new();
 
         /// <summary>
-        /// 硬直中の落下加速度です。
+        /// 一斉射ごとに射線予測を共有する発射待ち状態です。
         /// </summary>
-        [Min(0.01f)]
-        [SerializeField]
-        private float _recoveryFallAcceleration = 30.0f;
+        private readonly Dictionary<(string Volley, bool IsMain), AiDelayedLaunchGuard> _aiDelayedLaunches = new();
 
         /// <summary>
-        /// 硬直中の現在落下速度です。
+        /// 発射位置を維持するために現在停止を要求している一斉射です。
         /// </summary>
-        private float _recoveryFallSpeed;
+        private readonly HashSet<AiDelayedLaunchGuard> _aiDelayedLaunchHolds = new();
+
+        internal bool CanAiFireWhileMoving => _unitStatus?.HasMigrationPath == true &&
+            UnitManager.Instance?.IsAIMoveEnabled(_unitStatus.PlayerId) == true;
+
+        /// <summary>
+        /// シールドの配置と大きさの基準になる、ダメージ判定用カプセルのワールド形状を取得します。
+        /// </summary>
+        /// <param name="center">
+        /// カプセルの中心位置です。
+        /// </param>
+        /// <param name="radius">
+        /// カプセルの半径です。
+        /// </param>
+        /// <param name="halfAxis">
+        /// カプセルの中心から端の半球の中心へ向かうベクトルです。
+        /// </param>
+        internal bool TryGetShieldBody(out Vector3 center, out float radius, out Vector3 halfAxis)
+        {
+            center = transform.position;
+            radius = 0.0f;
+            halfAxis = Vector3.zero;
+            if (Model == null || !Model.TryGetComponent(out CapsuleCollider capsule))
+            {
+                return false;
+            }
+
+            Transform body = capsule.transform;
+            Vector3 right = body.TransformVector(Vector3.right);
+            Vector3 up = body.TransformVector(Vector3.up);
+            Vector3 forward = body.TransformVector(Vector3.forward);
+            Vector3 axis;
+            float radialScale;
+            switch (capsule.direction)
+            {
+                case 0:
+                    axis = right;
+                    radialScale = Mathf.Max(up.magnitude, forward.magnitude);
+                    break;
+                case 2:
+                    axis = forward;
+                    radialScale = Mathf.Max(right.magnitude, up.magnitude);
+                    break;
+                default:
+                    axis = up;
+                    radialScale = Mathf.Max(right.magnitude, forward.magnitude);
+                    break;
+            }
+
+            center = body.TransformPoint(capsule.center);
+            radius = capsule.radius * radialScale;
+            float halfLength = Mathf.Max(0.0f, capsule.height * axis.magnitude * 0.5f - radius);
+            halfAxis = axis.normalized * halfLength;
+            return radius > 0.0f;
+        }
 
         public override bool IsMovementLocked
         {
@@ -90,46 +170,125 @@ namespace PranaTactics.Unit
         }
 
         /// <summary>
-        /// 移動硬直中も接地するまで垂直に降下させます。
+        /// 同じ一斉射に属する弾へ一つの射線予測を割り当てます。
         /// </summary>
-        /// <remarks>
-        /// ボードのSpace ColliderはTriggerのため明示的に検出します。
-        /// 落下後は現在位置から残りの移動を再構築し、行動力は再消費しません。
-        /// </remarks>
-        private void AdvanceRecoveryFall(float seconds)
+        internal AiDelayedLaunchGuard RegisterAiDelayedLaunch(string volley, bool isMain)
         {
-            Vector3 previous = transform.position;
-            float modelHeight = Model != null ? Model.transform.lossyScale.y : 0.0f;
-            Vector3 rayOrigin = previous + Vector3.up * k_ArrivalThreshold;
-            if (!Physics.Raycast(rayOrigin, Vector3.down, out RaycastHit hit,
-                    Mathf.Infinity, LayerMask.GetMask("Space", "Wall"), QueryTriggerInteraction.Collide))
+            if (UnitManager.Instance?.HasMicroMovementAuthority != true || !CanAiFireWhileMoving)
             {
-                _velocity = Vector3.zero;
-                return;
+                return null;
             }
 
-            float landingHeight = hit.point.y + modelHeight;
-            if (previous.y <= landingHeight + k_ArrivalThreshold)
+            var key = (volley, isMain);
+            if (!_aiDelayedLaunches.TryGetValue(key, out AiDelayedLaunchGuard guard))
             {
-                _recoveryFallSpeed = 0.0f;
-                _velocity = Vector3.zero;
-                return;
+                guard = new AiDelayedLaunchGuard(this, key);
+                _aiDelayedLaunches.Add(key, guard);
             }
 
-            float fallDistance = _recoveryFallSpeed * seconds +
-                0.5f * _recoveryFallAcceleration * seconds * seconds;
-            _recoveryFallSpeed += _recoveryFallAcceleration * seconds;
-            transform.position = new Vector3(previous.x,
-                Mathf.Max(landingHeight, previous.y - fallDistance), previous.z);
-            _velocity = seconds > 0.0f ? (transform.position - previous) / seconds : Vector3.zero;
-            if (_movementType != MovementType.None && !_isDirectMove && fallDistance > 0.0f)
+            guard.AddProjectile();
+            return guard;
+        }
+
+        /// <summary>
+        /// 発射までの接地移動を見積もります。落下や跳躍中の軌道は変更しません。
+        /// </summary>
+        internal bool TryPredictAiLaunchDisplacement(float seconds, out Vector3 displacement,
+            bool requireCompletePrediction = false)
+        {
+            displacement = Vector3.zero;
+            return IsAdvancing && !IsMovementLocked && !IsHoldingAiLaunch && _traversalMotor != null &&
+                _traversalMotor.TryPredictWalk(seconds, ResolveTraversalSpeed(out _), out displacement,
+                    requireCompletePrediction);
+        }
+
+        /// <summary>
+        /// 行動力と経路を保持したまま接地移動を一時停止します。
+        /// </summary>
+        internal void HoldAiDelayedLaunch(AiDelayedLaunchGuard guard)
+        {
+            _aiDelayedLaunchHolds.Add(guard);
+            _traversalMotor?.PauseWalk();
+            _velocity = Vector3.zero;
+        }
+
+        /// <summary>
+        /// 発射または破棄が完了した一斉射の停止を解除します。
+        /// </summary>
+        internal void ReleaseAiDelayedLaunch(AiDelayedLaunchGuard guard)
+        {
+            _aiDelayedLaunchHolds.Remove(guard);
+            if (_aiDelayedLaunches.TryGetValue(guard.Key, out AiDelayedLaunchGuard current) && current == guard)
             {
-                _moveStartPosition = transform.position;
-                _movementProgress = 0.0f;
-                _movementType = Mathf.Abs(_moveStartPosition.y - _towardPosition.y) < k_ArrivalThreshold
-                    ? MovementType.Horizontal : MovementType.Jump;
+                _aiDelayedLaunches.Remove(guard.Key);
             }
         }
+
+        private bool IsHoldingAiLaunch => _aiDelayedLaunchHolds.Count > 0 && !IsAirborne;
+
+        /// <summary>
+        /// 通常走行速度で横へ回避するときの一時的な目標です。
+        /// </summary>
+        private Vector3? _autoEvasionTarget;
+
+        internal bool IsAutoEvading => _autoEvasionTarget.HasValue;
+
+        /// <summary>
+        /// 元の弾道へ戻る前に待つ、予測着弾時刻です。
+        /// </summary>
+        private float _autoEvasionResumeAt;
+
+        /// <summary>
+        /// 被弾予測と回避先の再評価時刻です。
+        /// </summary>
+        private float _nextAutoEvasionAt;
+
+        /// <summary>
+        /// 身体寸法・接地・段差・ジャンプを共有する移動設定です。
+        /// </summary>
+        [Header("Terrain Movement")]
+        [SerializeField]
+        private MicroTraversalSettings _traversalSettings = new();
+
+        /// <summary>
+        /// 地形移動の実行状態とホスト交代時の復元情報です。
+        /// </summary>
+        private MicroTraversalMotor _traversalMotor;
+
+        /// <summary>
+        /// 目的地が空いているのに身体位置が進まない状態を監視します。
+        /// </summary>
+        private readonly MicroMovementRecovery _movementRecovery = new();
+
+        /// <summary>
+        /// 前回の裁定更新で観測した身体位置です。
+        /// </summary>
+        private Vector3 _lastRecoveryPosition;
+
+        /// <summary>
+        /// 地形で拒否された同じ移動先を毎フレーム再探索しないための期限です。
+        /// </summary>
+        private (Vector2Int Destination, double RetryAt)? _terrainMoveRetry;
+
+        /// <summary>
+        /// 占有を避け、元の経路へ合流するまでに実行するマスです。
+        /// </summary>
+        private readonly List<Vector2Int> _detourPath = new();
+
+        /// <summary>
+        /// 合流時に消化する元の経路のマス数です。
+        /// </summary>
+        private int _detourMergeSteps;
+
+        /// <summary>
+        /// 通行可能な迂回が見つからなかった場合の次の探索時刻です。
+        /// </summary>
+        private double _nextDetourSearchAt;
+
+        private Vector3 _restoredTraversalVelocity;
+        private bool _restoredTraversalAirborne;
+        private Vector3 _restoredLandingPosition;
+        private float _restoredTraversalGravity;
 
         /// <summary>
         /// 1マス移動の現在進捗です。
@@ -147,7 +306,13 @@ namespace PranaTactics.Unit
         private int _movementCost;
 
         /// <summary>
-        /// 同期済みの到着歩数です。
+        /// ホッパーで消費した累積プラーナと、受理前の移動に必要なコストです。
+        /// </summary>
+        private int _hopperPranaCost;
+        private int _pendingHopperCost;
+
+        /// <summary>
+        /// 元の計画経路で消化が確定した累積マス数です。
         /// </summary>
         private int _completedMovementSteps;
 
@@ -190,48 +355,36 @@ namespace PranaTactics.Unit
         public long OccupiedCell => EncodeCell(_currentCoordinate);
         public long DestinationCell => EncodeCell(_nextCoordinate);
         public bool IsMovementAlive => _unitStatus != null && !_isDead;
+        public bool IsAirborne => _traversalMotor != null ? _traversalMotor.IsAirborne : _restoredTraversalAirborne;
         public bool IsAdvancing => IsMovementAlive &&
             _movementType != MovementType.None && !_isDirectMove;
         public float SecondsToArrival
         {
             get
             {
-                float rate = MovementRate;
-                return !IsMovementValueFinite(rate) || rate <= 0.0f
-                    ? float.PositiveInfinity : Mathf.Max(0.0f, 1.0f - _movementProgress) / rate;
-            }
-        }
+                if (_traversalMotor == null || _autoEvasionTarget.HasValue ||
+                    (_pranamManager != null && _pranamManager.HasActiveMeleeAttack))
+                {
+                    return float.PositiveInfinity;
+                }
 
-        private float MovementRate
-        {
-            get
-            {
-                if (_unitStatus == null || IsMovementLocked)
+                if (_traversalMotor.IsComplete)
                 {
                     return 0.0f;
                 }
 
-                float speed = _unitStatus.CurrentMoveSpeed;
-                if (float.IsNaN(speed) || float.IsInfinity(speed) || speed <= 0.0f)
+                if ((IsMovementLocked || IsHoldingAiLaunch) &&
+                    (!_traversalMotor.IsFollowingJump || _unitBehavior.IsGravityRestrained))
                 {
-                    return 0.0f;
+                    return float.PositiveInfinity;
                 }
 
-                if (_movementType == MovementType.Jump && _moveStartPosition.y < _towardPosition.y)
-                {
-                    return speed / (Mathf.Max(0.05f, _jumpDuration) * Mathf.Max(0.001f, _unitStatus.MoveSpeed));
-                }
-
-                float horizontal = Vector2.Distance(
-                    new Vector2(_moveStartPosition.x, _moveStartPosition.z),
-                    new Vector2(_towardPosition.x, _towardPosition.z));
-                float distance = _movementType == MovementType.Jump
-                    ? horizontal + Mathf.Abs(_moveStartPosition.y - _towardPosition.y) / k_FallSpeedMultiplier
-                    : Vector3.Distance(_moveStartPosition, _towardPosition);
-                return speed / Mathf.Max(0.001f, distance);
+                float speed = ResolveTraversalSpeed(out float jumpSpeedMultiplier);
+                return _traversalMotor.GetSecondsToArrival(speed, jumpSpeedMultiplier);
             }
         }
 
+#if !EOS_DISABLE
         /// <summary>
         /// EOS照準情報を送信できる最短間隔です。
         /// </summary>
@@ -246,6 +399,7 @@ namespace PranaTactics.Unit
         /// 照準状態の変更として扱う最小角度です。
         /// </summary>
         private const float k_AimAngleThreshold = 0.5f;
+#endif
 
         /// <summary>
         /// ネットワーク照準状態の補間速度です。
@@ -273,24 +427,9 @@ namespace PranaTactics.Unit
         private const float k_DefaultMaximumPitch = 89.0f;
 
         /// <summary>
-        /// ジャンプ移動の既定時間です。
-        /// </summary>
-        private const float k_DefaultJumpDuration = 1.0f;
-
-        /// <summary>
         /// ジャンプ軌道の既定追加高度です。
         /// </summary>
         private const float k_DefaultJumpHeight = 2.0f;
-
-        /// <summary>
-        /// ジャンプ補間の既定イージング係数です。
-        /// </summary>
-        private const float k_DefaultJumpEasePower = 1.5f;
-
-        /// <summary>
-        /// 落下移動時の垂直移動速度倍率です。
-        /// </summary>
-        private const float k_FallSpeedMultiplier = 1.5f;
 
         /// <summary>
         /// 速度計算時の0除算を防ぐ最小経過時間です。
@@ -386,29 +525,12 @@ namespace PranaTactics.Unit
             k_DefaultPerspectiveTurnSpeed;
 
         /// <summary>
-        /// ジャンプ移動にかける時間です。
-        /// </summary>
-        [Header("Movement")]
-        [Min(0.05f)]
-        [SerializeField]
-        private float _jumpDuration =
-            k_DefaultJumpDuration;
-
-        /// <summary>
-        /// ジャンプ軌道に加える高さです。
+        /// 自動ジャンプで足場の上へ確保する余裕の高さです。
         /// </summary>
         [Min(0.0f)]
         [SerializeField]
         private float _jumpHeight =
             k_DefaultJumpHeight;
-
-        /// <summary>
-        /// ジャンプ補間のイージング係数です。
-        /// </summary>
-        [Min(0.1f)]
-        [SerializeField]
-        private float _jumpEasePower =
-            k_DefaultJumpEasePower;
 
         /// <summary>
         /// 照準および視認の詳細をログへ出力するかどうかです。
@@ -425,8 +547,7 @@ namespace PranaTactics.Unit
         /// <summary>
         /// 現在の移動状態です。
         /// </summary>
-        private MovementType _movementType =
-            MovementType.Horizontal;
+        private MovementType _movementType;
 
         /// <summary>
         /// ジャンプ移動開始時の位置です。
@@ -485,6 +606,7 @@ namespace PranaTactics.Unit
         /// </summary>
         private float _targetYaw;
 
+#if !EOS_DISABLE
         /// <summary>
         /// EOSで照準状態を同期するコンポーネントです。
         /// </summary>
@@ -525,6 +647,7 @@ namespace PranaTactics.Unit
         /// EOSで最後に送信した使用中の視点です。
         /// </summary>
         private bool _lastSentIsMainPranamPerspective;
+#endif
 
         /// <summary>
         /// 現在スナイパー照準操作を
@@ -555,11 +678,6 @@ namespace PranaTactics.Unit
         /// Micro Phase開始時の初期化が完了しているかどうかです。
         /// </summary>
         private bool _isMicroPhaseInitialized;
-
-        /// <summary>
-        /// 移動完了後、移動ロック解除を待っているかどうかです。
-        /// </summary>
-        private bool _isMoveEndPending;
 
         /// <summary>
         /// 移動要求をネットワークへ送信済みかどうかです。
@@ -633,8 +751,14 @@ namespace PranaTactics.Unit
         /// </summary>
         private void Awake()
         {
+            if (!TryGetComponent<MicroUnitFacingView>(out _))
+            {
+                gameObject.AddComponent<MicroUnitFacingView>();
+            }
             InitializeNetworkAimState();
+#if !EOS_DISABLE
             ResolveEosUnitNetwork();
+#endif
 
             MatchPhaseManager phaseManager =
                 MatchPhaseManager.Instance;
@@ -724,6 +848,10 @@ namespace PranaTactics.Unit
             else
             {
                 ApplyRemoteAimInterpolation();
+                if (unitManager.HasMicroMovementAuthority && _isMicroPhaseInitialized)
+                {
+                    RequestNextMigrationMove();
+                }
             }
 
             if (unitManager.HasMicroMovementAuthority)
@@ -938,6 +1066,7 @@ namespace PranaTactics.Unit
                 true;
 
             ReleaseAllPranam();
+            ResetSniperControlState();
             if (Model != null)
             {
                 Model.SetActive(false);
@@ -990,6 +1119,14 @@ namespace PranaTactics.Unit
 
             _targetYaw = mainPranam != null ? mainPranam.eulerAngles.y : transform.eulerAngles.y;
             SetYaw(_targetYaw);
+        }
+
+        /// <summary>
+        /// Unitの初期化時に割り当てられた兵装管理コンポーネントを取得します。
+        /// </summary>
+        internal PranamBehavior GetPranamBehavior(bool isMain)
+        {
+            return isMain ? _pranamManager?.MainPranamBehavior : _pranamManager?.SubPranamBehavior;
         }
 
         public int MainPranamSlotIndex => _pranamManager?.MainPranamBehavior?.SelectedSlotIndex ?? -1;
@@ -1378,12 +1515,30 @@ namespace PranaTactics.Unit
             return _attackPrediction;
         }
 
+#if UNITY_EDITOR
+        /// <summary>
+        /// 検証シーンで指定した位置に立っているときのワールド座標を取得します。
+        /// </summary>
+        internal bool TryProjectValidationPosition(Vector3 position, out Vector3 groundedPosition)
+        {
+            groundedPosition = position;
+            return EnsureTraversalMotor() && _traversalMotor.TryProject(position, out groundedPosition);
+        }
+#endif
+
         /// <summary>
         /// テレポート移動完了後の状態を更新します。
         /// </summary>
         protected override void TeleportMoveEnd(
             Vector2Int coordinate)
         {
+            FinishAutoEvasion();
+            _traversalMotor?.Reset();
+            if (EnsureTraversalMotor() && _traversalMotor.TryProject(transform.position, out Vector3 surface))
+            {
+                transform.position = surface;
+            }
+
             _currentCoordinate =
                 coordinate;
 
@@ -1400,6 +1555,7 @@ namespace PranaTactics.Unit
                 MovementType.None;
             _movementProgress = 0.0f;
             _paidMovementDestination = null;
+            ClearMigrationDetour();
 
             _unitStatus?.SetMovable(
                 false);
@@ -1446,27 +1602,308 @@ namespace PranaTactics.Unit
             BeginMicroPhaseIfNeeded(MovementPlayerId == manager.ControlledUnitId);
             _nextMovementPublishTime = 0.0f;
             _isMoveRequestPending = false;
-            Vector2Int destination = new Vector2Int(x, y);
-            if (_isDead || destination == _currentCoordinate ||
-                manager.IsMicroCellOccupied(destination, MovementPlayerId) ||
-                _hasFinalMovementPublished || _isDirectMove || IsMovementLocked || !CanAffordMovement() || _unitStatus.IsMovable ||
-                (_paidMovementDestination.HasValue && _paidMovementDestination.Value != destination &&
-                    GameRuleManager.Instance?.CurrentRule?.UseActionPoint == true &&
-                    !_unitStatus.CanAffordProactiveness(_unitStatus.MoveProactivenessCost)))
+            if (_isDead || _hasFinalMovementPublished || _isDirectMove || _autoEvasionTarget.HasValue ||
+                IsAirborne || IsMovementLocked || IsHoldingAiLaunch ||
+                (_pranamManager != null && _pranamManager.HasActiveMeleeAttack) ||
+                !CanAffordMovement() || _unitStatus.IsMovable)
             {
                 return false;
             }
 
-            _nextCoordinate =
-                new Vector2Int(
-                    x,
-                    y);
+            Vector2Int destination = new Vector2Int(x, y);
+            bool followsMigration = _unitStatus.TryGetNextMigrationCoordinate(out Vector2Int planned) &&
+                destination == planned;
+            if (!followsMigration && _detourPath.Count > 0)
+            {
+                return false;
+            }
 
-            base.LerpMoveToCoordinate(
-                x,
-                y);
+            if (followsMigration && _detourPath.Count > 0)
+            {
+                destination = _detourPath[0];
+            }
 
+            if (manager.IsMicroCellUnavailable(destination, MovementPlayerId))
+            {
+                if (!followsMigration || !TryBuildMigrationDetour(manager))
+                {
+                    return false;
+                }
+
+                destination = _detourPath[0];
+            }
+
+            if (destination == _currentCoordinate || !CanAffordMovementStep(destination))
+            {
+                return false;
+            }
+
+            if ((_terrainMoveRetry.HasValue && _terrainMoveRetry.Value.Destination == destination &&
+                Time.timeAsDouble < _terrainMoveRetry.Value.RetryAt) || !TryPrepareHopperClimb(destination))
+            {
+                return false;
+            }
+
+            if (!TryPrepareTerrainMove(destination))
+            {
+                _terrainMoveRetry = (destination, Time.timeAsDouble + k_TerrainMoveRetrySeconds);
+                return false;
+            }
+
+            _terrainMoveRetry = null;
+            _nextCoordinate = destination;
+            transform.position = _traversalMotor.Position;
+            _towardPosition = _traversalMotor.Target;
+            LerpMoveStart();
             return _unitStatus.IsMovable;
+        }
+
+        /// <summary>
+        /// 競合で中断した一歩の支払いを、迂回の最初の一歩へ繰り越します。
+        /// </summary>
+        private bool IsMovementStepPaid(Vector2Int destination)
+        {
+            return _paidMovementDestination.HasValue &&
+                (_paidMovementDestination.Value == destination || _detourPath.Count > 0);
+        }
+
+        /// <summary>
+        /// 支払い済みの一歩を含め、選択した移動を開始できるか確認します。
+        /// </summary>
+        private bool CanAffordMovementStep(Vector2Int destination)
+        {
+            return IsMovementStepPaid(destination) || GameRuleManager.Instance?.CurrentRule?.UseActionPoint != true ||
+                _unitStatus.CanAffordProactiveness(_unitStatus.MoveProactivenessCost);
+        }
+
+        /// <summary>
+        /// 占有と段差を避け、実際に通れる最短の合流経路を選びます。
+        /// </summary>
+        private bool TryBuildMigrationDetour(UnitManager manager)
+        {
+            BoardManager board = BoardManager.Instance;
+            if (board == null || board.GetMicroPhaseHexCell(_currentCoordinate.x, _currentCoordinate.y) == null ||
+                _unitStatus.CurrentMoveSpeed <= 0.0f ||
+                Time.timeAsDouble < _nextDetourSearchAt || !EnsureTraversalMotor())
+            {
+                return false;
+            }
+
+            _nextDetourSearchAt = Time.timeAsDouble + k_TerrainMoveRetrySeconds;
+            int moveCost = _unitStatus.MoveProactivenessCost;
+            int maximumSteps = int.MaxValue;
+            if (GameRuleManager.Instance?.CurrentRule?.UseActionPoint == true && moveCost > 0)
+            {
+                maximumSteps = _unitStatus.Proactiveness / moveCost;
+                if (_paidMovementDestination.HasValue && maximumSteps < int.MaxValue)
+                {
+                    maximumSteps++;
+                }
+            }
+
+            HashSet<long> unavailable = manager.CaptureUnavailableMicroCells(MovementPlayerId);
+            var route = new List<Vector2Int>();
+            var positions = new Dictionary<Vector2Int, Vector3?> { { _currentCoordinate, transform.position } };
+            var traversable = new Dictionary<(Vector2Int From, Vector2Int To), bool>();
+            if (!TryFindRoute(checkTerrain: false, out int mergeSteps))
+            {
+                return false;
+            }
+
+            Vector2Int previous = _currentCoordinate;
+            for (int index = 0; index < route.Count; index++)
+            {
+                Vector2Int next = route[index];
+                if (!CanTraverseDetourStep(board, previous, next, positions, traversable))
+                {
+                    if (!TryFindRoute(checkTerrain: true, out mergeSteps))
+                    {
+                        return false;
+                    }
+
+                    break;
+                }
+
+                previous = next;
+            }
+
+            _detourPath.Clear();
+            _detourPath.AddRange(route);
+            _detourMergeSteps = mergeSteps;
+            _nextDetourSearchAt = 0.0;
+            return true;
+
+            bool TryFindRoute(bool checkTerrain, out int originalSteps)
+            {
+                return MicroMigrationDetour.TryFind(_currentCoordinate, _unitStatus.MigrationPath, maximumSteps,
+                    _unitStatus.CurrentHealth, cell => board.GetAdjacentHexCellCoordinates(cell.x, cell.y),
+                    cell => !unavailable.Contains(EncodeCell(cell)) && board.GetMicroPhaseHexCell(cell.x, cell.y) != null,
+                    (from, to) => GetDetourStepCost(board, from, to) is int cost &&
+                        (!checkTerrain || CanTraverseDetourStep(board, from, to, positions, traversable)) ? cost : null,
+                    route, out originalSteps);
+            }
+        }
+
+        /// <summary>
+        /// マス間の段数と装備を確認し、通行可能な場合の登坂費用を返します。
+        /// </summary>
+        private int? GetDetourStepCost(BoardManager board, Vector2Int from, Vector2Int to)
+        {
+            int fromFloor = board.GetMicroPhaseHexCell(from.x, from.y).GetFloor();
+            int toFloor = board.GetMicroPhaseHexCell(to.x, to.y).GetFloor();
+            bool climbPaid = from == _currentCoordinate && _paidMovementDestination == to;
+            return _unitBehavior.TryGetHopperClimbCost(fromFloor, toFloor, climbPaid, out int climbCost)
+                ? climbCost : null;
+        }
+
+        /// <summary>
+        /// 通常の地形計画でマス間を通れるか調べ、探索中はその結果を再利用します。
+        /// </summary>
+        private bool CanTraverseDetourStep(BoardManager board, Vector2Int from, Vector2Int to,
+            Dictionary<Vector2Int, Vector3?> positions, Dictionary<(Vector2Int From, Vector2Int To), bool> traversable)
+        {
+            if (traversable.TryGetValue((from, to), out bool canTraverse))
+            {
+                return canTraverse;
+            }
+
+            if (GetDetourPosition(from, positions) is Vector3 start && GetDetourPosition(to, positions) is Vector3 end)
+            {
+                SetTraversalClimbMultiplier(board.GetMicroPhaseHexCell(from.x, from.y).GetFloor(),
+                    board.GetMicroPhaseHexCell(to.x, to.y).GetFloor());
+                canTraverse = _traversalMotor.CanTraverse(start, end, Mathf.Max(0.1f, _unitStatus.MoveSpeed), _jumpHeight);
+            }
+
+            traversable.Add((from, to), canTraverse);
+            return canTraverse;
+        }
+
+        /// <summary>
+        /// 探索中に参照したマスの立ち位置を再利用します。
+        /// </summary>
+        private Vector3? GetDetourPosition(Vector2Int cell, Dictionary<Vector2Int, Vector3?> positions)
+        {
+            if (!positions.TryGetValue(cell, out Vector3? position))
+            {
+                position = TryCalculateMoveTargetPosition(cell.x, cell.y, out Vector3 target) ? target : null;
+                positions.Add(cell, position);
+            }
+
+            return position;
+        }
+
+        /// <summary>
+        /// 共通モーターを初回だけ生成します。
+        /// </summary>
+        private bool EnsureTraversalMotor()
+        {
+            if (_traversalMotor != null)
+            {
+                return true;
+            }
+
+            if (Model == null)
+            {
+                return false;
+            }
+
+            _traversalSettings ??= new MicroTraversalSettings();
+            float maximumOffset = BoardManager.Instance != null ? BoardManager.Instance.CellsToDistance(0.1f) : 0.0f;
+            _traversalMotor = new MicroTraversalMotor(_traversalSettings, transform, Model.transform.lossyScale.y, maximumOffset);
+            return true;
+        }
+
+        /// <summary>
+        /// 攻撃用の直接移動が屋根の縁や壁を越えないようにします。
+        /// </summary>
+        internal Vector3 LimitGroundedLunge(Vector3 target)
+        {
+            return EnsureTraversalMotor()
+                ? _traversalMotor.LimitGroundedLunge(transform.position, target)
+                : transform.position;
+        }
+
+        /// <summary>
+        /// 段数による能力制限を確認し、実地形の検証前にホッパーの必要量を計算します。
+        /// </summary>
+        private bool TryPrepareHopperClimb(Vector2Int destination)
+        {
+            BoardManager board = BoardManager.Instance;
+            HexCell from = board != null ? board.GetMicroPhaseHexCell(_currentCoordinate.x, _currentCoordinate.y) : null;
+            HexCell to = board != null ? board.GetMicroPhaseHexCell(destination.x, destination.y) : null;
+            bool alreadyPaid = _paidMovementDestination.HasValue && _paidMovementDestination.Value == destination;
+            if (from == null || to == null || _unitBehavior == null ||
+                !_unitBehavior.TryGetHopperClimbCost(from.GetFloor(), to.GetFloor(), alreadyPaid, out _pendingHopperCost))
+            {
+                return false;
+            }
+            SetTraversalClimbMultiplier(from.GetFloor(), to.GetFloor());
+            return true;
+        }
+
+        /// <summary>
+        /// マスの段差に合わせて、通常移動と迂回探索で使う跳躍高度を設定します。
+        /// </summary>
+        private void SetTraversalClimbMultiplier(int fromFloor, int toFloor)
+        {
+            int normal = Mathf.Max(1, _unitBehavior.NormalMaximumClimbStep);
+            int rise = Mathf.Max(0, toFloor - fromFloor);
+            _traversalSettings ??= new MicroTraversalSettings();
+            _traversalSettings.SetClimbMultiplier(Mathf.Max(1.0f, (float)rise / normal));
+        }
+
+        /// <summary>
+        /// マスは水平座標だけを参照し、高さはWallの実地形から取得します。
+        /// </summary>
+        protected override bool TryCalculateMoveTargetPosition(int x, int y, out Vector3 targetPosition)
+        {
+            targetPosition = transform.position;
+            BoardManager board = BoardManager.Instance;
+            return board != null && board.ContainsHexCell(x, y) && EnsureTraversalMotor() &&
+                _traversalMotor.TryProject(board.GetMicroPhaseHexCellPosition(x, y), out targetPosition);
+        }
+
+        /// <summary>
+        /// 行動力消費前に足場・身体の空間と指定経路近傍の曲がり角を検証します。
+        /// </summary>
+        /// <remarks>
+        /// 曲がり角を通れない場合はマス中央を目指し、必要に応じて踏み切りのための後退も試します。
+        /// </remarks>
+        private bool TryPrepareTerrainMove(Vector2Int destination)
+        {
+            BoardManager board = BoardManager.Instance;
+            if (board == null || !board.ContainsHexCell(destination.x, destination.y) || !EnsureTraversalMotor() ||
+                !TryCalculateMoveTargetPosition(destination.x, destination.y, out Vector3 center))
+            {
+                return false;
+            }
+
+            Vector3 target = center;
+            if (_detourPath.Count == 0 && _unitStatus.MigrationPath != null && _unitStatus.MigrationPath.Count > 1 &&
+                _unitStatus.MigrationPath[0] == destination)
+            {
+                Vector2Int following = _unitStatus.MigrationPath[1];
+                bool canContinue = !_hasFinalMovementPublished &&
+                    (GameRuleManager.Instance?.CurrentRule?.UseActionPoint != true ||
+                        _unitStatus.CanAffordProactiveness(_unitStatus.MoveProactivenessCost * 2));
+                if (canContinue && !UnitManager.Instance.IsMicroCellUnavailable(following, MovementPlayerId) &&
+                    TryCalculateMoveTargetPosition(following.x, following.y, out Vector3 next))
+                {
+                    Vector3 incoming = Vector3.ProjectOnPlane(center - transform.position, Vector3.up);
+                    Vector3 outgoing = Vector3.ProjectOnPlane(next - center, Vector3.up);
+                    float turn = Vector3.Dot(incoming.normalized, outgoing.normalized);
+                    if (turn > -0.5f && turn < 0.98f)
+                    {
+                        float cut = Mathf.Min(_traversalSettings.CornerRadius, incoming.magnitude * 0.15f, outgoing.magnitude * 0.15f);
+                        target -= incoming.normalized * cut;
+                    }
+                }
+            }
+
+            float speed = Mathf.Max(0.1f, _unitStatus.MoveSpeed);
+            Vector3 entryVelocity = _detourPath.Count > 0 ? Vector3.zero : _velocity;
+            return (target != center && _traversalMotor.TryPrepare(transform.position, target, entryVelocity, speed, _jumpHeight)) ||
+                _traversalMotor.TryPrepareWithRecovery(transform.position, center, entryVelocity, speed, _jumpHeight);
         }
 
         /// <summary>
@@ -1505,13 +1942,23 @@ namespace PranaTactics.Unit
 
             if (!_paidMovementDestination.HasValue || _paidMovementDestination.Value != _nextCoordinate)
             {
-                int cost = GameRuleManager.Instance?.CurrentRule?.UseActionPoint == true
+                int cost = !IsMovementStepPaid(_nextCoordinate) && GameRuleManager.Instance?.CurrentRule?.UseActionPoint == true
                     ? _unitStatus.MoveProactivenessCost : 0;
                 CalcProactiveness(cost);
                 _movementCost += cost;
                 _paidMovementDestination = _nextCoordinate;
+                if (_pendingHopperCost > 0)
+                {
+                    _hopperPranaCost += _pendingHopperCost;
+                    _unitBehavior.ApplyDamage(MovementPlayerId, _pendingHopperCost, false);
+                }
             }
 
+            if (!_unitStatus.IsAlive)
+            {
+                PublishMovementState();
+                return;
+            }
             _unitStatus.SetMovable(
                 true);
         }
@@ -1521,17 +1968,24 @@ namespace PranaTactics.Unit
         /// </summary>
         protected override void LerpMoveEnd()
         {
-            _completedMovementSteps++;
+            _movementRecovery.Reset();
             _paidMovementDestination = null;
             _currentCoordinate =
                 _nextCoordinate;
 
-            if (_unitStatus != null &&
-                _unitStatus.MigrationPath != null &&
-                _unitStatus.MigrationPath.Count > 0)
+            int completedSteps = 1;
+            if (_detourPath.Count > 0)
             {
-                _unitStatus.RemoveNextMigrationCoordinate();
+                _detourPath.RemoveAt(0);
+                completedSteps = _detourPath.Count == 0 ? _detourMergeSteps : 0;
+                if (_detourPath.Count == 0)
+                {
+                    ClearMigrationDetour();
+                }
             }
+
+            _completedMovementSteps += completedSteps;
+            ConsumeMigrationSteps(completedSteps);
 
             _nextCoordinate =
                 default;
@@ -1545,21 +1999,33 @@ namespace PranaTactics.Unit
             _isMoveRequestPending =
                 false;
 
-            if (IsMovementLocked)
-            {
-                _isMoveEndPending =
-                    true;
-            }
-            else
-            {
-                _unitStatus?.SetMovable(
-                    false);
-            }
+            _unitStatus?.SetMovable(false);
 
             _unitBehavior?
                 .GetTacticalMapUnitBehavior()?
                 .ForceCompleteLerpMove();
             BoardManager.Instance?.Traps?.NotifyUnitEnteredCell(_unitBehavior, _currentCoordinate);
+        }
+
+        /// <summary>
+        /// 合流時に通過扱いとなる元の経路を消化します。
+        /// </summary>
+        private void ConsumeMigrationSteps(int count)
+        {
+            for (int index = 0; _unitStatus != null && index < count && _unitStatus.HasMigrationPath; index++)
+            {
+                _unitStatus.RemoveNextMigrationCoordinate();
+            }
+        }
+
+        /// <summary>
+        /// 経路への合流またはフェイズ終了時に迂回の状態を破棄します。
+        /// </summary>
+        private void ClearMigrationDetour()
+        {
+            _detourPath.Clear();
+            _detourMergeSteps = 0;
+            _nextDetourSearchAt = 0.0;
         }
 
         /// <summary>
@@ -1591,55 +2057,374 @@ namespace PranaTactics.Unit
         /// </summary>
         public void AdvanceMovement(float seconds)
         {
-            if (IsMovementAlive && IsMovementLocked)
-            {
-                AdvanceRecoveryFall(seconds);
-                return;
-            }
-
-            _recoveryFallSpeed = 0.0f;
-            if (_movementType == MovementType.None || _isDirectMove || !IsMovementAlive)
+            if (_isDirectMove || !IsMovementAlive ||
+                (_pranamManager != null && _pranamManager.HasActiveMeleeAttack) || !EnsureTraversalMotor())
             {
                 return;
             }
 
-            Vector3 previous = transform.position;
-            float rate = MovementRate;
-            float increment = IsMovementValueFinite(rate) ? rate * seconds : 0.0f;
-            _movementProgress = Mathf.Clamp01(_movementProgress + increment);
-            transform.position = GetMovementPosition(_movementProgress);
-            _velocity = seconds > 0.0f ? (transform.position - previous) / seconds : Vector3.zero;
-            _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementPosition(
-                _currentCoordinate, _nextCoordinate, _movementProgress);
+            if (AdvanceAutoEvasion(seconds))
+            {
+                return;
+            }
+
+            if (IsHoldingAiLaunch && !IsMovementLocked)
+            {
+                _movementRecovery.Reset();
+                return;
+            }
+
+            RecoverStalledMovement(seconds);
+
+            if (_movementType == MovementType.None)
+            {
+                if (IsMovementLocked || IsAirborne)
+                {
+                    _traversalMotor.AdvancePassiveFall(transform.position, seconds);
+                    transform.position = _traversalMotor.Position;
+                    _velocity = _traversalMotor.Velocity;
+                    _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementWorldPosition(_currentCoordinate, transform.position);
+                }
+
+                return;
+            }
+
+            if (!_traversalMotor.IsPrepared && !_traversalMotor.Restore(transform.position, _towardPosition,
+                _restoredTraversalVelocity, _restoredTraversalAirborne, Mathf.Max(0.1f, _unitStatus.MoveSpeed), _jumpHeight,
+                _restoredLandingPosition, _restoredTraversalGravity))
+            {
+                RecoverStalledMovement(seconds, planRejected: true);
+                if (!_traversalMotor.IsPrepared)
+                {
+                    return;
+                }
+            }
+
+            float speed = ResolveTraversalSpeed(out float jumpSpeedMultiplier);
+            _traversalMotor.Advance(seconds, speed, IsMovementLocked, jumpSpeedMultiplier,
+                finishJumpWhileLocked: !_unitBehavior.IsGravityRestrained);
+            transform.position = _traversalMotor.Position;
+            _velocity = _traversalMotor.Velocity;
+            _movementProgress = _traversalMotor.Progress;
+            _movementType = _traversalMotor.IsAirborne ? MovementType.Jump : MovementType.Horizontal;
+            if (_traversalMotor.WasReplanRejected && !_traversalMotor.IsComplete && !_traversalMotor.IsAirborne)
+            {
+                RecoverStalledMovement(seconds, planRejected: true);
+            }
+            _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementWorldPosition(_currentCoordinate, transform.position);
         }
 
         /// <summary>
-        /// 水平、上昇、落下の進捗から表示位置を取得します。
+        /// 接地したUnitを一時的に横へ動かし、終了後は元の移動先への地形計画を再開します。
         /// </summary>
-        private Vector3 GetMovementPosition(float progress)
+        private bool AdvanceAutoEvasion(float seconds)
         {
-            if (_movementType == MovementType.Horizontal)
+            if (IsMovementLocked || IsAirborne || _hasFinalMovementPublished ||
+                !PranaTactics.Tutorial.TutorialSession.AllowsMigration(this))
             {
-                return Vector3.Lerp(_moveStartPosition, _towardPosition, progress);
+                FinishAutoEvasion();
+                return false;
             }
 
-            if (_moveStartPosition.y > _towardPosition.y)
+            if (!_autoEvasionTarget.HasValue && !TryStartAutoEvasion())
             {
-                Vector3 corner = new Vector3(_towardPosition.x, _moveStartPosition.y, _towardPosition.z);
-                float horizontal = Vector3.Distance(_moveStartPosition, corner);
-                float vertical = Mathf.Abs(corner.y - _towardPosition.y) / k_FallSpeedMultiplier;
-                float distance = progress * (horizontal + vertical);
-                return distance < horizontal && horizontal > 0.0f
-                    ? Vector3.Lerp(_moveStartPosition, corner, distance / horizontal)
-                    : Vector3.Lerp(corner, _towardPosition, (distance - horizontal) / Mathf.Max(0.001f, vertical));
+                return false;
             }
 
-            float eased = EaseInOut(progress);
-            Vector3 middle = (_moveStartPosition + _towardPosition) * 0.5f;
-            middle.y = Mathf.Max(_moveStartPosition.y, _towardPosition.y) + _jumpHeight;
-            float inverse = 1.0f - eased;
-            return inverse * inverse * _moveStartPosition + 2.0f * inverse * eased * middle +
-                eased * eased * _towardPosition;
+            if (!IsMovementValueFinite(seconds) || seconds <= 0.0f)
+            {
+                return true;
+            }
+
+            Vector3 previous = transform.position;
+            Vector3 target = _autoEvasionTarget.Value;
+            if (previous.Equals(target))
+            {
+                _velocity = Vector3.zero;
+                if (Time.time >= _autoEvasionResumeAt)
+                {
+                    FinishAutoEvasion();
+                }
+
+                return true;
+            }
+
+            Vector3 next = Vector3.MoveTowards(previous, target, _unitStatus.MoveSpeed * seconds);
+            Vector3 supported = _traversalMotor.LimitGroundedLunge(previous, next);
+            if ((supported - next).sqrMagnitude > 0.0001f || !IsAutoEvasionClearOfUnits(previous, next))
+            {
+                FinishAutoEvasion();
+                return true;
+            }
+
+            transform.position = next;
+            _velocity = (next - previous) / seconds;
+            _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementWorldPosition(_currentCoordinate, next);
+            return true;
+        }
+
+        /// <summary>
+        /// 現在の攻撃視点で回避できる弾を予測し、同じマス内に安全な移動先を探します。
+        /// </summary>
+        private bool TryStartAutoEvasion()
+        {
+            if (Time.time < _nextAutoEvasionAt || _unitStatus.MoveSpeed <= 0.0f ||
+                _attackPrediction?.HasTrackedThreats != true)
+            {
+                return false;
+            }
+
+            _nextAutoEvasionAt = Time.time + 0.05f;
+            PranamBehavior viewpoint = GetPranamBehavior(_isMainPranamPerspective);
+            float angle = viewpoint?.GetActiveRuntimePranam()?.AutoEvasionAttackAngle ?? 0.0f;
+            if (!_attackPrediction.TryGetEvasionThreat(transform.forward, angle, 0.5f,
+                out AttackPrediction.ImpactPrediction threat, out float hitRadius))
+            {
+                return false;
+            }
+
+            Vector3 origin = transform.position;
+            TryGetShieldBody(out _, out float bodyRadius, out _);
+            float clearance = Mathf.Max(bodyRadius, hitRadius) + 0.2f;
+            float availableDistance = _unitStatus.MoveSpeed * Mathf.Max(0.0f, threat.TimeToImpact - Time.deltaTime);
+            if (!TryFindAutoEvasionTarget(origin, threat, clearance, availableDistance))
+            {
+                return false;
+            }
+
+            _autoEvasionResumeAt = Time.time + threat.TimeToImpact + 0.05f;
+            _nextAutoEvasionAt = _autoEvasionResumeAt + 0.15f;
+            _nextMovementPublishTime = 0.0f;
+            _movementRecovery.Reset();
+            return true;
+        }
+
+        /// <summary>
+        /// 直進弾の軌道または真上からの落下位置から離れられる方向を探します。
+        /// </summary>
+        private bool TryFindAutoEvasionTarget(
+            Vector3 origin,
+            AttackPrediction.ImpactPrediction threat,
+            float clearance,
+            float availableDistance)
+        {
+            Vector3 side = Vector3.Cross(Vector3.up, threat.TravelDirection).normalized;
+            Vector3 fromImpact = origin - threat.PredictedImpactPosition;
+            fromImpact.y = 0.0f;
+            if (side.sqrMagnitude < 0.01f && threat.TravelDirection.y < 0.0f)
+            {
+                float distanceToImpact = fromImpact.magnitude;
+                Vector3 outward = fromImpact.sqrMagnitude > 0.0001f
+                    ? fromImpact.normalized
+                    : Vector3.ProjectOnPlane(transform.right, Vector3.up).normalized;
+                Vector3 across = Vector3.Cross(Vector3.up, outward);
+                float distanceAcross = Mathf.Max(0.2f,
+                    Mathf.Sqrt(Mathf.Max(0.0f, clearance * clearance - fromImpact.sqrMagnitude)));
+                return TrySetAutoEvasionTarget(origin, outward,
+                           Mathf.Max(0.2f, clearance - distanceToImpact), availableDistance) ||
+                       TrySetAutoEvasionTarget(origin, across, distanceAcross, availableDistance) ||
+                       TrySetAutoEvasionTarget(origin, -across, distanceAcross, availableDistance) ||
+                       TrySetAutoEvasionTarget(origin, -outward, clearance + distanceToImpact, availableDistance);
+            }
+
+            if (side.sqrMagnitude < 0.01f)
+            {
+                side = transform.right;
+            }
+
+            float offset = Vector3.Dot(fromImpact, side);
+            if (offset < 0.0f)
+            {
+                side = -side;
+                offset = -offset;
+            }
+
+            return TrySetAutoEvasionTarget(origin, side, Mathf.Max(0.2f, clearance - offset), availableDistance) ||
+                   TrySetAutoEvasionTarget(origin, -side, clearance + offset, availableDistance);
+        }
+
+        /// <summary>
+        /// 着弾までに移動できる範囲で長めの回避先を優先し、必要なら最短の回避先を使います。
+        /// </summary>
+        private bool TrySetAutoEvasionTarget(Vector3 origin, Vector3 direction, float minimumDistance, float availableDistance)
+        {
+            BoardManager board = BoardManager.Instance;
+            if (board == null || minimumDistance > availableDistance)
+            {
+                return false;
+            }
+
+            HexCell cell = board.GetMicroPhaseHexCell(_currentCoordinate.x, _currentCoordinate.y);
+            HexCell destination = IsAdvancing ? board.GetMicroPhaseHexCell(_nextCoordinate.x, _nextCoordinate.y) : null;
+            float radius = board.CellsToDistance(0.48f);
+            float preferredDistance = Mathf.Min(availableDistance,
+                minimumDistance + board.CellsToDistance(k_AutoEvasionExtraCells));
+
+            return TryCommitAutoEvasionTarget(origin, origin + direction * preferredDistance, cell, destination, radius) ||
+                (preferredDistance > minimumDistance &&
+                    TryCommitAutoEvasionTarget(origin, origin + direction * minimumDistance, cell, destination, radius));
+        }
+
+        /// <summary>
+        /// 占有マスの範囲内で、足場・壁・他Unitを確認して回避先を確定します。
+        /// </summary>
+        private bool TryCommitAutoEvasionTarget(
+            Vector3 origin,
+            Vector3 target,
+            HexCell cell,
+            HexCell destination,
+            float radius)
+        {
+            if (!IsInsideAutoEvasionCell(cell, origin, target, radius) &&
+                !IsInsideAutoEvasionCell(destination, origin, target, radius))
+            {
+                return false;
+            }
+
+            Vector3 supported = _traversalMotor.LimitGroundedLunge(origin, target);
+            if ((supported - target).sqrMagnitude > 0.0001f || !IsAutoEvasionClearOfUnits(origin, target))
+            {
+                return false;
+            }
+
+            _autoEvasionTarget = target;
+            return true;
+        }
+
+        /// <summary>
+        /// 回避中に占有していない隣接マスへ入らないようにします。
+        /// </summary>
+        private static bool IsInsideAutoEvasionCell(HexCell cell, Vector3 from, Vector3 to, float radius)
+        {
+            if (cell == null || radius <= 0.0f)
+            {
+                return false;
+            }
+
+            Vector3 center = cell.transform.position;
+            center.y = from.y;
+            return (center - from).sqrMagnitude <= radius * radius && (center - to).sqrMagnitude <= radius * radius;
+        }
+
+        /// <summary>
+        /// 他Unitの身体と交差しない回避だけを許可します。
+        /// </summary>
+        private bool IsAutoEvasionClearOfUnits(Vector3 from, Vector3 to)
+        {
+            TryGetShieldBody(out _, out float ownRadius, out Vector3 ownAxis);
+            Vector3 step = to - from;
+            foreach (UnitBehavior unit in UnitManager.Instance.GetAllUnitBehaviors())
+            {
+                MicroUnitBehavior other = unit.GetMicroUnitBehavior();
+                if (other == null || other == this || !other.IsMovementAlive ||
+                    !other.TryGetShieldBody(out Vector3 center, out float otherRadius, out Vector3 otherAxis))
+                {
+                    continue;
+                }
+
+                float radius = ownRadius + otherRadius;
+                float height = radius + Mathf.Abs(ownAxis.y) + Mathf.Abs(otherAxis.y);
+                if (Mathf.Abs(center.y - from.y) > height)
+                {
+                    continue;
+                }
+
+                center.y = from.y;
+                float along = Mathf.Clamp01(Vector3.Dot(center - from, step) / Mathf.Max(0.00001f, step.sqrMagnitude));
+                if ((center - (from + step * along)).sqrMagnitude < radius * radius)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 一時移動を終了し、残りの予定経路を現在の位置から再計画させます。
+        /// </summary>
+        private void FinishAutoEvasion()
+        {
+            if (!_autoEvasionTarget.HasValue)
+            {
+                return;
+            }
+
+            _autoEvasionTarget = null;
+            _velocity = Vector3.zero;
+            _restoredTraversalVelocity = Vector3.zero;
+            _restoredTraversalAirborne = false;
+            _traversalMotor?.Reset();
+            _nextMovementPublishTime = 0.0f;
+        }
+
+        /// <summary>
+        /// 地形計画の拒否時や進捗のない状態が続いた場合に、ホスト側で移動状態を再構築します。
+        /// </summary>
+        /// <remarks>
+        /// 速度ゼロ、硬直、占有待ち、行動力不足は停止異常として扱いません。
+        /// 地形計画の拒否が明示された更新では停止時間を待たず、安全に通れる経路を再探索します。
+        /// 到着と経路消費は通常裁定で行います。
+        /// </remarks>
+        private void RecoverStalledMovement(float seconds, bool planRejected = false)
+        {
+            bool madeProgress = !transform.position.Equals(_lastRecoveryPosition);
+            _lastRecoveryPosition = transform.position;
+            UnitManager manager = UnitManager.Instance;
+            if (manager == null || !manager.HasMicroMovementAuthority ||
+                !_isMicroPhaseInitialized || _hasFinalMovementPublished || _isDirectMove ||
+                (_pranamManager != null && _pranamManager.HasActiveMeleeAttack) ||
+                IsMovementLocked || _traversalMotor.IsAirborne || !IsMovementValueFinite(_unitStatus.CurrentMoveSpeed) ||
+                _unitStatus.CurrentMoveSpeed <= 0.0f || !CanAffordMovement() ||
+                _unitStatus.MigrationPath == null || _unitStatus.MigrationPath.Count == 0 ||
+                !PranaTactics.Tutorial.TutorialSession.AllowsMigration(this))
+            {
+                _movementRecovery.Reset();
+                return;
+            }
+
+            Vector2Int destination = _detourPath.Count > 0 ? _detourPath[0] : _unitStatus.MigrationPath[0];
+            if (destination == _currentCoordinate ||
+                (IsAdvancing && _nextCoordinate != destination) ||
+                manager.IsMicroCellUnavailable(destination, MovementPlayerId))
+            {
+                _movementRecovery.Reset();
+                return;
+            }
+
+            if ((!planRejected && !_movementRecovery.ShouldRecover(EncodeCell(destination), madeProgress, seconds)) ||
+                !IsMovementVectorFinite(transform.position) ||
+                !CanAffordMovementStep(destination) ||
+                !TryPrepareHopperClimb(destination) ||
+                !TryCalculateMoveTargetPosition(destination.x, destination.y, out Vector3 target) ||
+                !_traversalMotor.TryPrepareWithRecovery(transform.position, target, Vector3.zero,
+                    Mathf.Max(0.1f, _unitStatus.MoveSpeed), _jumpHeight))
+            {
+                return;
+            }
+
+            _nextCoordinate = destination;
+            _towardPosition = _traversalMotor.Target;
+            _terrainMoveRetry = null;
+            _movementRecovery.Reset();
+            _isMoveRequestPending = false;
+            LerpMoveStart();
+            _nextMovementPublishTime = 0.0f;
+            Debug.LogWarning($"Micro movement recovered: PlayerId={MovementPlayerId}, Destination={destination}", this);
+        }
+
+        /// <summary>
+        /// ヴェロスの効果を反映した移動速度とジャンプ倍率を取得します。
+        /// </summary>
+        private float ResolveTraversalSpeed(out float jumpSpeedMultiplier)
+        {
+            jumpSpeedMultiplier = 1.0f;
+            BoardManager board = BoardManager.Instance;
+            float normalSpeed = _unitStatus != null ? _unitStatus.CurrentMoveSpeed : 0.0f;
+            return board != null && board.Acceleration != null && _unitBehavior != null && _unitStatus != null
+                ? board.Acceleration.ResolveMovementSpeed(MovementPlayerId, normalSpeed, _unitStatus.MoveSpeed,
+                    _unitBehavior.HitMovementMultiplier, out jumpSpeedMultiplier)
+                : normalSpeed;
         }
 
         /// <summary>
@@ -1647,12 +2432,16 @@ namespace PranaTactics.Unit
         /// </summary>
         public void CompleteMovement()
         {
-            transform.position = _towardPosition;
-            _velocity = Vector3.zero;
             _nextMovementPublishTime = 0.0f;
             LerpMoveEnd();
-            _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementPosition(
-                _currentCoordinate, _currentCoordinate, 0.0f);
+            RequestNextMigrationMove();
+            if (!_unitStatus.IsMovable)
+            {
+                _velocity = Vector3.zero;
+                _traversalMotor?.Reset();
+            }
+
+            _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementWorldPosition(_currentCoordinate, transform.position);
         }
 
         /// <summary>
@@ -1664,6 +2453,10 @@ namespace PranaTactics.Unit
         /// </remarks>
         public void BlockMovement()
         {
+            FinishAutoEvasion();
+            _movementRecovery.Reset();
+            _traversalMotor?.Reset();
+            _nextDetourSearchAt = 0.0;
             if (TryCalculateMoveTargetPosition(_currentCoordinate.x, _currentCoordinate.y, out Vector3 confirmedPosition))
             {
                 transform.position = confirmedPosition;
@@ -1688,7 +2481,8 @@ namespace PranaTactics.Unit
                 return;
             }
 
-            _nextMovementPublishTime = Time.unscaledTime + (_unitStatus.IsMovable || _isDirectMove ? 0.1f : 0.5f);
+            _nextMovementPublishTime = Time.unscaledTime +
+                (_unitStatus.IsMovable || _isDirectMove || _autoEvasionTarget.HasValue ? 0.1f : 0.5f);
             _unitBehavior.PublishMicroMovement(new MicroMovementSnapshot
             {
                 Turn = _movementTurn,
@@ -1697,9 +2491,12 @@ namespace PranaTactics.Unit
                 Coordinate = _currentCoordinate,
                 Destination = _nextCoordinate,
                 Position = transform.position,
-                IsMoving = _unitStatus.IsMovable,
+                IsMoving = _unitStatus.IsMovable || _autoEvasionTarget.HasValue,
                 MovementCost = _movementCost,
+                HopperPranaCost = _hopperPranaCost,
                 CompletedSteps = _completedMovementSteps,
+                DetourPath = _detourPath.Count > 0 ? _detourPath.ToArray() : null,
+                DetourMergeSteps = _detourMergeSteps,
                 StartPosition = _moveStartPosition,
                 TargetPosition = _towardPosition,
                 Progress = _movementProgress,
@@ -1707,7 +2504,12 @@ namespace PranaTactics.Unit
                 HasPaidDestination = _paidMovementDestination.HasValue,
                 PaidDestination = _paidMovementDestination.GetValueOrDefault(),
                 IsDirectMoving = _isDirectMove,
-                DirectTargetPosition = _directTargetPosition
+                DirectTargetPosition = _directTargetPosition,
+                LinearVelocity = _traversalMotor != null && _traversalMotor.IsAirborne
+                    ? _traversalMotor.SnapshotVelocity : _velocity,
+                IsAirborne = _traversalMotor != null && _traversalMotor.IsAirborne,
+                LandingPosition = _traversalMotor != null ? _traversalMotor.LandingPosition : transform.position,
+                TraversalGravity = _traversalMotor != null ? _traversalMotor.CurrentGravity : _traversalSettings.Gravity
             });
         }
 
@@ -1722,6 +2524,8 @@ namespace PranaTactics.Unit
             }
 
             _hasFinalMovementPublished = true;
+            FinishAutoEvasion();
+            _traversalMotor?.Reset();
             if (TryCalculateMoveTargetPosition(_currentCoordinate.x, _currentCoordinate.y, out Vector3 position))
             {
                 transform.position = position;
@@ -1731,8 +2535,8 @@ namespace PranaTactics.Unit
             _movementProgress = 0.0f;
             _isDirectMove = false;
             _isMoveRequestPending = false;
-            _isMoveEndPending = false;
             _paidMovementDestination = null;
+            ClearMigrationDetour();
             _velocity = Vector3.zero;
             _unitStatus.SetMovable(false);
             if (UnitManager.Instance != null && UnitManager.Instance.HasMicroMovementAuthority)
@@ -1778,7 +2582,8 @@ namespace PranaTactics.Unit
                 !IsMovementVectorFinite(snapshot.StartPosition) || !IsMovementVectorFinite(snapshot.TargetPosition) ||
                 !IsMovementVectorFinite(snapshot.DirectTargetPosition) ||
                 snapshot.MovementKind < (int)MovementType.None || snapshot.MovementKind > (int)MovementType.Jump ||
-                snapshot.MovementCost < _movementCost || snapshot.CompletedSteps < _completedMovementSteps)
+                snapshot.MovementCost < _movementCost || snapshot.CompletedSteps < _completedMovementSteps ||
+                snapshot.HopperPranaCost < _hopperPranaCost)
             {
                 return;
             }
@@ -1790,6 +2595,11 @@ namespace PranaTactics.Unit
             }
 
             Vector2Int previousCoordinate = _currentCoordinate;
+            _traversalMotor?.Reset();
+            _restoredTraversalVelocity = IsMovementVectorFinite(snapshot.LinearVelocity) ? snapshot.LinearVelocity : Vector3.zero;
+            _restoredTraversalAirborne = snapshot.IsAirborne;
+            _restoredTraversalGravity = snapshot.TraversalGravity;
+            _restoredLandingPosition = IsMovementVectorFinite(snapshot.LandingPosition) ? snapshot.LandingPosition : snapshot.Position;
             _receivedMovementSequence = snapshot.Sequence;
             _movementSequence = Mathf.Max(_movementSequence, snapshot.Sequence);
             _moveStartPosition = snapshot.StartPosition;
@@ -1797,7 +2607,6 @@ namespace PranaTactics.Unit
             _movementProgress = snapshot.Progress;
             _movementType = (MovementType)snapshot.MovementKind;
             _paidMovementDestination = snapshot.HasPaidDestination ? snapshot.PaidDestination : (Vector2Int?)null;
-            _isMoveEndPending = snapshot.IsMoving && _movementType == MovementType.None;
             _isDirectMove = snapshot.IsDirectMoving;
             _directTargetPosition = snapshot.DirectTargetPosition;
             if (isMicro)
@@ -1806,10 +2615,24 @@ namespace PranaTactics.Unit
             }
 
             _movementCost = snapshot.MovementCost;
-            int completed = snapshot.CompletedSteps - _completedMovementSteps;
-            for (int step = 0; isMicro && step < completed && _unitStatus.MigrationPath.Count > 0; step++)
+            int hopperCost = snapshot.HopperPranaCost - _hopperPranaCost;
+            _hopperPranaCost = snapshot.HopperPranaCost;
+            if (hopperCost > 0)
             {
-                _unitStatus.RemoveNextMigrationCoordinate();
+                _unitBehavior.ApplyDamage(MovementPlayerId, hopperCost, false);
+            }
+            ClearMigrationDetour();
+            if (isMicro)
+            {
+                ConsumeMigrationSteps(snapshot.CompletedSteps - _completedMovementSteps);
+                if (snapshot.DetourPath is { Length: > 0 } && snapshot.DetourMergeSteps > 0 &&
+                    snapshot.DetourMergeSteps <= _unitStatus.MigrationPath.Count &&
+                    snapshot.DetourPath[snapshot.DetourPath.Length - 1] ==
+                    _unitStatus.MigrationPath[snapshot.DetourMergeSteps - 1])
+                {
+                    _detourPath.AddRange(snapshot.DetourPath);
+                    _detourMergeSteps = snapshot.DetourMergeSteps;
+                }
             }
 
             _completedMovementSteps = snapshot.CompletedSteps;
@@ -1817,7 +2640,7 @@ namespace PranaTactics.Unit
             _nextCoordinate = snapshot.Destination;
             if (isMicro)
             {
-                _unitStatus.SetMovable(snapshot.IsMoving);
+                _unitStatus.SetMovable(snapshot.IsMoving && _movementType != MovementType.None);
             }
 
             _isMoveRequestPending = false;
@@ -1834,9 +2657,7 @@ namespace PranaTactics.Unit
                 _unitStatus.MigrationPath.Count == 0;
             if (shouldUpdateMap)
             {
-                _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementPosition(
-                    _currentCoordinate, _nextCoordinate,
-                    snapshot.IsMoving && snapshot.MovementKind != (int)MovementType.None ? snapshot.Progress : 0.0f);
+                _unitBehavior.GetTacticalMapUnitBehavior()?.ApplyMicroMovementWorldPosition(_currentCoordinate, snapshot.Position);
             }
 
             _hasFinalMovementPublished = snapshot.IsFinal;
@@ -1844,43 +2665,6 @@ namespace PranaTactics.Unit
             {
                 _unitBehavior.ApplyTeleportMoveToCoordinate(_currentCoordinate.x, _currentCoordinate.y);
             }
-        }
-
-        /// <summary>
-        /// ジャンプ補間用のEase In/Out値を計算します。
-        /// </summary>
-        private float EaseInOut(
-            float value)
-        {
-            float clampedValue =
-                Mathf.Clamp01(
-                    value);
-
-            float power =
-                Mathf.Max(
-                    0.1f,
-                    _jumpEasePower);
-
-            float first =
-                Mathf.Pow(
-                    clampedValue,
-                    power);
-
-            float second =
-                Mathf.Pow(
-                    1.0f -
-                    clampedValue,
-                    power);
-
-            float denominator =
-                first +
-                second;
-
-            return denominator >
-                Mathf.Epsilon
-                ? first /
-                denominator
-                : clampedValue;
         }
 
         /// <summary>
@@ -1908,8 +2692,47 @@ namespace PranaTactics.Unit
         public void ReleaseControlInput()
         {
             ReleaseAllPranam();
+            ResetSniperControlState();
             ClearUnitInput();
             ResetToMainPerspective();
+        }
+
+        /// <summary>
+        /// AIの照準を維持しながら、観戦中のUnitだけスコープを表示します。
+        /// </summary>
+        internal void RefreshObservedSniperScope()
+        {
+            if (_activeSniper != null)
+            {
+                _activeSniper.RefreshObservedScope();
+            }
+        }
+
+        /// <summary>
+        /// 撃破と操作引き継ぎの際、照準の自動追従とズーム・補助カメラを解除します。
+        /// </summary>
+        /// <remarks>
+        /// 兵装はMapUnit側にも存在するため、所有Unit全体から狙撃兵装を取得します。
+        /// 移動経路、行動力と兵装の硬直時間は保持します。
+        /// </remarks>
+        private void ResetSniperControlState()
+        {
+            if (_unitBehavior != null)
+            {
+                foreach (SniperBase sniper in _unitBehavior.GetComponentsInChildren<SniperBase>(true))
+                {
+                    sniper.CancelAiming();
+                }
+            }
+
+            foreach (SniperScopeController scope in GetComponentsInChildren<SniperScopeController>(true))
+            {
+                scope.EndAim();
+            }
+
+            _activeSniper = null;
+            _sniperAimIsMain = false;
+            _isSniperViewLocked = false;
         }
 
         /// <summary>
@@ -2252,6 +3075,7 @@ namespace PranaTactics.Unit
 
             bool isBlockedByUi =
                 isLocalPlayerUnit &&
+                UnitManager.Instance?.IsAiSpectatorMode != true &&
                 SettingsUIManager.Instance != null &&
                 SettingsUIManager.Instance.IsOpen;
 
@@ -2287,17 +3111,9 @@ namespace PranaTactics.Unit
             _wasBlockedByUi =
                 isBlockedByUi;
 
+#if !EOS_DISABLE
             TrySendEosAimState();
-
-            if (_isMoveEndPending &&
-                !IsMovementLocked)
-            {
-                _isMoveEndPending =
-                    false;
-
-                _unitStatus.SetMovable(
-                    false);
-            }
+#endif
 
             RequestNextMigrationMove();
         }
@@ -2314,8 +3130,12 @@ namespace PranaTactics.Unit
             }
 
             _movementTurn = MatchManager.Instance != null ? MatchManager.Instance.CurrentTurn : 0;
+            _movementRecovery.Reset();
+            _lastRecoveryPosition = transform.position;
+            _terrainMoveRetry = null;
             _hasFinalMovementPublished = false;
             _paidMovementDestination = null;
+            ClearMigrationDetour();
             _movementType = MovementType.None;
             _movementProgress = 0.0f;
             _isDirectMove = false;
@@ -2349,10 +3169,19 @@ namespace PranaTactics.Unit
         /// </remarks>
         public void PrepareForMicroPhase()
         {
+            FinishAutoEvasion();
+            _nextAutoEvasionAt = 0.0f;
+            _traversalMotor?.Reset();
+            _restoredTraversalVelocity = Vector3.zero;
+            _restoredTraversalAirborne = false;
+            _restoredTraversalGravity = 0.0f;
+            _restoredLandingPosition = Vector3.zero;
             _preparingShooterProjectiles.Clear();
-            _recoveryFallSpeed = 0.0f;
+            _aiDelayedLaunches.Clear();
+            _aiDelayedLaunchHolds.Clear();
             _movementProgress = 0.0f;
             _paidMovementDestination = null;
+            ClearMigrationDetour();
             _hasRemoteMovementPosition = false;
             _nextMovementPublishTime = 0.0f;
             _nextCoordinate =
@@ -2374,9 +3203,6 @@ namespace PranaTactics.Unit
                 MovementType.None;
 
             _isMoveRequestPending =
-                false;
-
-            _isMoveEndPending =
                 false;
 
             _isMicroPhaseInitialized =
@@ -2435,6 +3261,10 @@ namespace PranaTactics.Unit
                             _unitBehavior == null ||
                             !CanAffordMovement() ||
                             IsMovementLocked ||
+                            IsAirborne ||
+                            _autoEvasionTarget.HasValue ||
+                            IsHoldingAiLaunch ||
+                            (_pranamManager != null && _pranamManager.HasActiveMeleeAttack) ||
                             _isDirectMove ||
                             _hasFinalMovementPublished ||
                             _isMoveRequestPending ||
@@ -2448,19 +3278,17 @@ namespace PranaTactics.Unit
             Vector2Int nextCoordinate =
                 _unitStatus.MigrationPath[0];
 
-            if (UnitManager.Instance != null &&
-                UnitManager.Instance.IsMicroCellOccupied(nextCoordinate, MovementPlayerId))
-            {
-                return;
-            }
-
             _isMoveRequestPending =
                 true;
 
-            _unitBehavior.LerpMoveToCoordinate(
-                _unitStatus.TeamId,
-                nextCoordinate.x,
-                nextCoordinate.y);
+            if (UnitManager.Instance != null && UnitManager.Instance.HasMicroMovementAuthority)
+            {
+                _unitBehavior.ApplyLerpMoveToCoordinate(_unitStatus.TeamId, nextCoordinate.x, nextCoordinate.y);
+            }
+            else
+            {
+                _unitBehavior.LerpMoveToCoordinate(_unitStatus.TeamId, nextCoordinate.x, nextCoordinate.y);
+            }
         }
 
         /// <summary>
@@ -2555,6 +3383,7 @@ namespace PranaTactics.Unit
             return targetUnit != null;
         }
 
+#if !EOS_DISABLE
         /// <summary>
         /// EOS照準同期コンポーネントを取得します。
         /// </summary>
@@ -2698,6 +3527,7 @@ namespace PranaTactics.Unit
             _hasSentAimState =
                 true;
         }
+#endif
 
         /// <summary>
         /// ネットワークから受信した照準状態を補間して表示します。
@@ -2929,6 +3759,7 @@ namespace PranaTactics.Unit
                 : fallbackYaw;
         }
 
+#if !EOS_DISABLE
         /// <summary>
         /// 2つの角度差が送信閾値以上か判定します。
         /// </summary>
@@ -2942,6 +3773,7 @@ namespace PranaTactics.Unit
                         current)) >=
                 k_AimAngleThreshold;
         }
+#endif
 
         /// <summary>
         /// 視認状態の変更内容を必要に応じてログへ出力します。
@@ -2987,20 +3819,12 @@ namespace PranaTactics.Unit
                     1.0f,
                     _perspectiveTurnSpeed);
 
-            _jumpDuration =
-                Mathf.Max(
-                    0.05f,
-                    _jumpDuration);
 
             _jumpHeight =
                 Mathf.Max(
                     0.0f,
                     _jumpHeight);
 
-            _jumpEasePower =
-                Mathf.Max(
-                    0.1f,
-                    _jumpEasePower);
         }
 #endif
     }

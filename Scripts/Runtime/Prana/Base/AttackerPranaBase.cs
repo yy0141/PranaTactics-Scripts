@@ -21,6 +21,21 @@ namespace PranaTactics.Prana
         /// この斬撃で選択対象への命中を適用済みかどうかです。
         /// </summary>
         private bool _hasAppliedHit;
+        /// <summary>
+        /// サブの斬撃エフェクトを左右反転しているかどうかです。
+        /// </summary>
+        private bool _isVisualMirrored;
+
+        /// <summary>
+        /// まだ命中していない有効な斬撃が、選択対象へ届く可能性を読み取ります。
+        /// </summary>
+        internal bool CanThreatenForOperator(UnitBehavior target)
+        {
+            MicroUnitBehavior micro = target != null ? target.GetMicroUnitBehavior() : null;
+            return isActiveAndEnabled && !_hasAppliedHit && Context != null && Context.Attack > 0.0f &&
+                micro != null && Context.TargetPlayerId == target.PlayerId && Context.MeleeRange > 0.0f &&
+                (micro.transform.position - transform.position).sqrMagnitude <= Context.MeleeRange * Context.MeleeRange;
+        }
 
         /// <summary>
         /// Prefabの当たり判定とエフェクトを兵装の最大攻撃距離以内へ縮小します。
@@ -33,6 +48,11 @@ namespace PranaTactics.Prana
         {
             _hasAppliedHit = false;
             base.OnInitialized();
+            foreach (SlashCollisionRotator rotator in GetComponentsInChildren<SlashCollisionRotator>(true))
+            {
+                rotator.InitializeSwing(Context.IsMain);
+            }
+            SetVisualMirror(!Context.IsMain);
             float meleeRange = Context.MeleeRange;
             if (meleeRange <= 0.0f || float.IsNaN(meleeRange) || float.IsInfinity(meleeRange))
             {
@@ -58,6 +78,37 @@ namespace PranaTactics.Prana
             {
                 transform.localScale *= meleeRange / maximumDistance;
             }
+        }
+
+        /// <summary>
+        /// 当たり判定から独立した斬撃エフェクトを、サブの場合だけ左右反転します。
+        /// </summary>
+        private void SetVisualMirror(bool mirrored)
+        {
+            if (_isVisualMirrored == mirrored)
+            {
+                return;
+            }
+
+            foreach (Transform child in transform)
+            {
+                if (child.GetComponentInChildren<ParticleSystem>(true) == null ||
+                    child.GetComponentInChildren<SlashCollisionRotator>(true) != null)
+                {
+                    continue;
+                }
+
+                Vector3 position = child.localPosition;
+                position.x = -position.x;
+                child.localPosition = position;
+                Quaternion rotation = child.localRotation;
+                child.localRotation = new Quaternion(rotation.x, -rotation.y, -rotation.z, rotation.w);
+                Vector3 scale = child.localScale;
+                scale.x = -scale.x;
+                child.localScale = scale;
+            }
+
+            _isVisualMirrored = mirrored;
         }
 
         /// <summary>
@@ -155,7 +206,7 @@ namespace PranaTactics.Prana
         }
 
         /// <summary>
-        /// 未命中の斬撃が選択対象のColliderへ接触したか判定します。
+        /// 斬撃が選択対象のColliderへ接触したか判定します。
         /// </summary>
         /// <param name="hitCollider">
         /// 命中対象のColliderです。
@@ -166,7 +217,7 @@ namespace PranaTactics.Prana
         private bool CanProcessHit(
             Collider hitCollider)
         {
-            if (hitCollider == null || _hasAppliedHit)
+            if (hitCollider == null)
             {
                 return false;
             }
@@ -200,7 +251,7 @@ namespace PranaTactics.Prana
             int targetPlayerId = shield != null
                 ? shield.OwnerPlayerId
                 : hitCollider.GetComponentInParent<IDamageable>()?.PlayerId ?? -1;
-            if (targetPlayerId != Context.TargetPlayerId ||
+            if ((shield == null && targetPlayerId != Context.TargetPlayerId) ||
                 Context.MeleeRange <= 0.0f || float.IsNaN(Context.MeleeRange) || float.IsInfinity(Context.MeleeRange))
             {
                 return false;
@@ -253,20 +304,6 @@ namespace PranaTactics.Prana
                     currentShieldHealth,
                     Context.IsMain);
             }
-
-            UnitBehavior ownerUnit =
-                shield.GetComponentInParent<UnitBehavior>();
-
-            if (ownerUnit == null)
-            {
-                return;
-            }
-
-            IDamageable ownerDamageable =
-                ownerUnit.GetComponent<IDamageable>();
-
-            ApplyDamageToTarget(
-                ownerDamageable);
         }
 
         /// <summary>

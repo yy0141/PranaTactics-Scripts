@@ -91,6 +91,7 @@ namespace PranaTactics.Tutorial
                 {
                     case "cameraPan":
                     case "cameraReset":
+                    case "macroHeightsShown":
                     case "macroUiHidden":
                     case "macroUiShown":
                     case "targetConfirmed":

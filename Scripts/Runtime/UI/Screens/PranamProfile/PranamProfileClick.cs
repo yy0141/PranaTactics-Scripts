@@ -54,7 +54,7 @@ namespace PranaTactics.UI.Screens.PranamProfile
             switch (_action)
             {
                 case ProfileAction.Select:
-                    _view.SelectRow(_rowIndex);
+                    _view.BeginRowPress(_rowIndex);
                     break;
                 case ProfileAction.Filter:
                     _view.SelectRole(_role);

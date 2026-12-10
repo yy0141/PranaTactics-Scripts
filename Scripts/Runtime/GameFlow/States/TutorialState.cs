@@ -32,7 +32,7 @@ namespace PranaTactics.GameFlow.States
             _input = new TutorialPlayerInput(TutorialUiResources.Current.InputBindings);
             _startedAt = Time.realtimeSinceStartup;
             _loading = TutorialView.Create(GameFlowManager.Instance.transform, TutorialUiResources.Font);
-            _loading.Leave += () => Finish(true);
+            _loading.Leave += Skip;
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             base.Enter();
@@ -79,6 +79,20 @@ namespace PranaTactics.GameFlow.States
             }
         }
 
+        /// <summary>
+        /// チュートリアルをスキップした履歴を保存し、ロビーへ進みます。
+        /// </summary>
+        internal void Skip()
+        {
+            Finish(true);
+        }
+
+        /// <summary>
+        /// 完了またはスキップの履歴を保存し、次回のタイトルからロビーへ進めるようにします。
+        /// </summary>
+        /// <param name="skipped">
+        /// プレイヤーが途中でスキップした場合は<c>true</c>です。
+        /// </param>
         private void Finish(bool skipped)
         {
             if (_isLeaving)

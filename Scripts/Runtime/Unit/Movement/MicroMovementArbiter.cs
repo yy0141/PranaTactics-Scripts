@@ -41,6 +41,39 @@ namespace PranaTactics.Unit.Movement
         }
 
         /// <summary>
+        /// 生存Unitの現在マスと実行中の移動先を調べ、出発前に移動可否を判定します。
+        /// </summary>
+        /// <param name="cell">
+        /// 移動を開始したいマスのキーです。
+        /// </param>
+        /// <param name="exceptPlayerId">
+        /// 判定から除外する移動要求元のプレイヤーIDです。
+        /// </param>
+        public static bool IsCellUnavailable(
+            IEnumerable<IMicroMovementParticipant> participants, long cell, int exceptPlayerId)
+        {
+            if (participants == null)
+            {
+                throw new ArgumentNullException(nameof(participants));
+            }
+
+            foreach (IMicroMovementParticipant participant in participants)
+            {
+                if (participant == null || !participant.IsMovementAlive || participant.MovementPlayerId == exceptPlayerId)
+                {
+                    continue;
+                }
+
+                if (participant.OccupiedCell == cell || (participant.IsAdvancing && participant.DestinationCell == cell))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
         /// 全Unitを共通の時間軸で進め、フレーム内の到着も時刻順に確定します。
         /// </summary>
         public void Tick(IEnumerable<IMicroMovementParticipant> participants, float seconds)

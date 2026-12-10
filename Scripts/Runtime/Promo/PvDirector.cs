@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
+using UnityEngine;
+using UnityEngine.SceneManagement;
 
 using PranaTactics.Audio;
 using PranaTactics.Board;
@@ -12,12 +14,11 @@ using PranaTactics.Core;
 using PranaTactics.GameFlow;
 using PranaTactics.Match;
 using PranaTactics.Match.Phases;
+using PranaTactics.Pranam;
 using PranaTactics.UI;
 using PranaTactics.UI.Gameplay;
 using PranaTactics.Unit;
 using PranaTactics.Unit.Networking.Local;
-using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace PranaTactics.Promo
 {
@@ -33,7 +34,7 @@ namespace PranaTactics.Promo
         [SerializeField]
         private TextAsset _scenarioAsset;
 
-        [SerializeField, Tooltip("ON: 通常のソロ試合＋F6でUI切替。OFF: 従来のJSON演出＋Space開始。")]
+        [SerializeField, Tooltip("ON: 通常のソロ試合＋F3で全UI切替。OFF: 従来のJSON演出＋Space開始。")]
         private bool _useNormalGameplay;
 
         [SerializeField]
@@ -52,6 +53,7 @@ namespace PranaTactics.Promo
         private readonly PvPresentation _presentation = new PvPresentation();
 
         private PvScenario _scenario;
+        private PvUnitFactory _unitFactory;
 
         private PvCameraRig _rig;
 
@@ -77,6 +79,8 @@ namespace PranaTactics.Promo
 
         private void Awake()
         {
+            PvCursorVisibility cursor = gameObject.AddComponent<PvCursorVisibility>();
+            cursor.Initialize(_useNormalGameplay);
             if (_useNormalGameplay)
             {
                 PvGameplayCapture capture = gameObject.AddComponent<PvGameplayCapture>();
@@ -275,7 +279,7 @@ namespace PranaTactics.Promo
                 _isWaitingForStart = true;
                 _isReady = true;
                 UnitBehavior.DamageApplied += OnDamageApplied;
-                Debug.Log("PV撮影準備完了: Spaceで開始 / F7 再読込 / F8 一時停止 / F9 自由カメラ / F6 UI / F11 カメラ位置。", this);
+                Debug.Log("PV撮影準備完了: Spaceで開始 / F7 再読込 / F4 一時停止 / F8 カーソル / F9 自由カメラ / F3 全UI / F11 カメラ位置。", this);
             }
             catch (OperationCanceledException)
             {
@@ -307,6 +311,7 @@ namespace PranaTactics.Promo
                 }
             }
 
+            _unitFactory = new PvUnitFactory(GameDataRepository.Instance, _scenario.Actors);
             var weaponCues = new List<PvCue>(_scenario.Cues);
 
             if (_scenario.Duel != null)
@@ -336,19 +341,17 @@ namespace PranaTactics.Promo
 
                 if (cue.Action == PvAction.Fire || cue.Action == PvAction.SelectWeapon)
                 {
-                    PvActorDefinition actor = Array.Find(_scenario.Actors, item => item.Id == cue.Actor);
-                    List<List<PranaTactics.Pranam.PranamData>> weapons = GameDataRepository.Instance.GetPranams(
-                        actor.Character);
-
-                    if (cue.Slot >= weapons[cue.IsMain ? 0 : 1].Count)
+                    IReadOnlyList<PranamData> slots = _unitFactory.GetSlots(cue.Actor, cue.IsMain);
+                    if (cue.Slot < 0 || cue.Slot >= slots.Count)
                     {
                         throw new ArgumentException($"{cue.Actor}: 武器スロット {cue.Slot} が存在しません。");
                     }
-
-                    if (!string.IsNullOrEmpty(cue.Weapon) &&
-                        weapons[cue.IsMain ? 0 : 1][cue.Slot].DisplayName != cue.Weapon)
+                    string actualName = slots[cue.Slot] != null ? slots[cue.Slot].DisplayName : "NONE";
+                    if (!string.IsNullOrEmpty(cue.Weapon) && actualName != cue.Weapon)
                     {
-                        throw new ArgumentException($"{cue.Actor}: 指定スロットの装備が '{cue.Weapon}' と一致しません。");
+                        string side = cue.IsMain ? "Main" : "Sub";
+                        throw new ArgumentException(
+                            $"{cue.Actor}: {side}[{cue.Slot}] の装備は '{actualName}' です。指定された '{cue.Weapon}' と一致しません。撮影用のMainPranams/SubPranamsを確認してください。");
                     }
                 }
             }
@@ -374,7 +377,7 @@ namespace PranaTactics.Promo
             var service = new LocalPlayerService();
 
             service.Initialize(0, players, false);
-            UnitManager.Instance.Initialize(service, new LocalUnitFactory());
+            UnitManager.Instance.Initialize(service, _unitFactory);
 
             for (int index = 0; index < players.Count; index++)
             {
@@ -437,7 +440,7 @@ namespace PranaTactics.Promo
                 return;
             }
 
-            if (!_isWaitingForStart && Input.GetKeyDown(KeyCode.F8) && _time < _scenario.Duration)
+            if (!_isWaitingForStart && Input.GetKeyDown(KeyCode.F4) && _time < _scenario.Duration)
             {
                 SetPaused(!_isPaused);
             }
@@ -447,9 +450,9 @@ namespace PranaTactics.Promo
                 _rig.ToggleFree();
             }
 
-            if (Input.GetKeyDown(KeyCode.F6))
+            if (Input.GetKeyDown(KeyCode.F3))
             {
-                _presentation.SetVisible(!_presentation.IsVisible);
+                _presentation.ToggleAllUi();
             }
 
             if (Input.GetKeyDown(KeyCode.F11))
@@ -542,11 +545,9 @@ namespace PranaTactics.Promo
                 return;
             }
 
-            _presentation.Refresh();
+            _presentation.Refresh(_duel == null || !_duel.ShouldHideAimUi);
             _rig.Tick(_time, _isPaused ? 0 : Time.unscaledDeltaTime);
             _duel?.ApplyVisibility();
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = false;
         }
 
         private void ApplyCues()
@@ -703,8 +704,6 @@ namespace PranaTactics.Promo
             Time.fixedDeltaTime = _originalFixedDeltaTime;
             AudioListener.pause = _originalAudioPause;
             _presentation.Restore();
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
 
             if (_rig != null)
             {

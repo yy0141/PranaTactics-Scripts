@@ -21,6 +21,11 @@ namespace PranaTactics.Prana
     public abstract class SniperPranaBase : PranaBase
     {
         /// <summary>
+        /// シールドとの接触で消費される、発射済みの弾の耐久力です。
+        /// </summary>
+        private float _remainingDurability;
+
+        /// <summary>
         /// フレーム間の通過区間を検査する命中判定です。
         /// </summary>
         private ProjectileCollisionSweep _collisionSweep;
@@ -98,6 +103,7 @@ namespace PranaTactics.Prana
         /// 対象ユニットへ脅威を通知済みかどうかを示します。
         /// </summary>
         private bool _hasSentThreat;
+        private bool _hasCheckedAiLaunch;
 
         /// <summary>
         /// 脅威通知を行う最大距離です。
@@ -194,21 +200,11 @@ namespace PranaTactics.Prana
         }
 
         /// <summary>
-        /// このプラーナの現在の攻撃力を取得します。
+        /// シールドと接触するたびに減少する弾の残り耐久力を取得します。
         /// </summary>
-        /// <returns>
-        /// シールドによる減衰後の攻撃力です。
-        /// </returns>
         public override float GetPranaHealth()
         {
-            if (Context == null)
-            {
-                return 0.0f;
-            }
-
-            return Mathf.Max(
-                0.0f,
-                Context.Attack);
+            return _remainingDurability;
         }
 
         /// <summary>
@@ -254,7 +250,10 @@ namespace PranaTactics.Prana
             _direction = Vector3.zero;
             _elapsedTime = 0.0f;
             _hasSentThreat = false;
+            _hasCheckedAiLaunch = false;
             _isFinished = false;
+            _remainingDurability = Context.BulletDurability >= 0.0f
+                ? Context.BulletDurability : Mathf.Max(0.0f, Context.Attack);
 
             _processedShieldIds.Clear();
 
@@ -296,6 +295,24 @@ namespace PranaTactics.Prana
                 return;
             }
 
+            if (IsPalmLaunchPending())
+            {
+                return;
+            }
+
+            if (!_hasCheckedAiLaunch && SourceControl == 0)
+            {
+                _hasCheckedAiLaunch = true;
+                Vector3 target = PalmShotPresentation.ResolveTarget(transform, Context.TargetPlayerId);
+                float distance = Vector3.Distance(transform.position, target);
+                if (!AiProjectileClearance.HasClearPath(transform.position, _direction, distance,
+                        AiProjectileClearance.GetProbeRadius(GetComponent<Collider>())))
+                {
+                    DestroyLocally();
+                    return;
+                }
+            }
+
             _elapsedTime +=
                 Time.deltaTime;
 
@@ -315,7 +332,7 @@ namespace PranaTactics.Prana
         protected void SendThreat(
             bool isTracking)
         {
-            if (_hasSentThreat ||
+            if (_isFinished || HasPendingPalmLaunch || _hasSentThreat ||
                 Context == null)
             {
                 return;
@@ -367,6 +384,7 @@ namespace PranaTactics.Prana
             ThreatData threatData =
                 new()
                 {
+                    Projectile = gameObject,
                     AttackerPlayerId =
                         Context.PlayerId,
 
@@ -508,7 +526,7 @@ namespace PranaTactics.Prana
                 {
                     RequestHitSound(hitCollider);
 
-                    if (Context.Attack <= 0.0f)
+                    if (_remainingDurability <= 0.0f)
                     {
                         DestroyLocally();
                     }
@@ -537,12 +555,14 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            RequestHitSound(hitCollider);
-
-            TryApplyForwardBackwardRaycastShield(
-                targetPlayerId,
-                transform.position,
-                projectileDirection);
+            while (TryApplyForwardBackwardRaycastShield(targetPlayerId, transform.position, projectileDirection))
+            {
+                if (_remainingDurability <= 0.0f)
+                {
+                    DestroyLocally();
+                    return;
+                }
+            }
 
             if (Context.Attack <= 0.0f)
             {
@@ -551,6 +571,7 @@ namespace PranaTactics.Prana
                 return;
             }
 
+            RequestHitSound(hitCollider);
             PranamBehavior.HitPrana(
                 Context.PlayerId,
                 Context.Id,
@@ -977,8 +998,7 @@ namespace PranaTactics.Prana
 
 
         /// <summary>
-        /// シールドへダメージを適用し、
-        /// 吸収された分だけプラーナの攻撃力を減少させます。
+        /// シールドと弾の残り耐久力を相互に減らします。
         /// </summary>
         private bool ApplyShieldDamage(
             ShieldPranaBase shield)
@@ -991,18 +1011,12 @@ namespace PranaTactics.Prana
                 return false;
             }
 
-            float attackBefore =
-                Mathf.Max(
-                    0.0f,
-                    Context.Attack);
-
             float shieldHealthBefore =
                 Mathf.Max(
                     0.0f,
                     shield.GetPranaHealth());
 
-            if (attackBefore <= 0.0f ||
-                shieldHealthBefore <= 0.0f)
+            if (shieldHealthBefore <= 0.0f)
             {
                 return false;
             }
@@ -1016,21 +1030,12 @@ namespace PranaTactics.Prana
                 return false;
             }
 
+            float durabilityBefore = _remainingDurability;
+            _remainingDurability = Mathf.Max(0.0f, durabilityBefore - shieldHealthBefore);
             shield.ApplyCombatDamage(
                 Context.PlayerId,
-                attackBefore,
+                durabilityBefore,
                 Context.IsMain);
-
-            float absorbedDamage =
-                Mathf.Min(
-                    attackBefore,
-                    shieldHealthBefore);
-
-            Context.Attack =
-                Mathf.Max(
-                    0.0f,
-                    attackBefore -
-                    absorbedDamage);
 
             return true;
         }

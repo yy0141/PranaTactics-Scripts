@@ -9,19 +9,26 @@ namespace PranaTactics.Combat
     public static class CombatFeedbackVisibility
     {
         /// <summary>
-        /// 自分が確定させた敵Unitへの命中・撃破音は視認範囲に関係なく許可します。
+        /// 敵Unitへの命中・撃破と、攻撃者またはシールド生成者に対する防御命中音を許可します。
         /// </summary>
         public static bool CanHear(CombatFeedbackResult result)
         {
-            if (result.Kind != CombatFeedbackKind.UnitHit && result.Kind != CombatFeedbackKind.Elimination)
+            bool isDefenseHit = result.Kind == CombatFeedbackKind.DefenseHit;
+            if (!isDefenseHit && result.Kind != CombatFeedbackKind.UnitHit && result.Kind != CombatFeedbackKind.Elimination)
             {
                 return CanPresent(result);
             }
 
             UnitManager manager = UnitManager.Instance;
             MatchPhaseManager phases = MatchPhaseManager.Instance;
-            if (manager == null || phases == null || phases.CurrentPhase != MatchPhase.Micro ||
-                result.AttackerId != manager.ControlledUnitId)
+            if (manager == null || phases == null || phases.CurrentPhase != MatchPhase.Micro)
+            {
+                return false;
+            }
+
+            int controlledId = manager.ControlledUnitId;
+            if (controlledId < 0 ||
+                (controlledId != result.AttackerId && (!isDefenseHit || controlledId != result.TargetId)))
             {
                 return false;
             }

@@ -1,7 +1,9 @@
 using UnityEngine;
 using UnityEngine.Serialization;
 
+#if !EOS_DISABLE
 using PranaTactics.Networking.EOS;
+#endif
 using PranaTactics.Networking.Photon;
 
 namespace PranaTactics.Networking
@@ -25,12 +27,14 @@ namespace PranaTactics.Networking
         [SerializeField]
         private PhotonOnlineService _photonOnlineServicePrefab;
 
+#if !EOS_DISABLE
         /// <summary>
         /// Epic Online Services使用時に生成する
         /// オンラインサービスのPrefabです。
         /// </summary>
         [SerializeField]
         private EosOnlineService _eosOnlineServicePrefab;
+#endif
 
         /// <summary>
         /// 選択されたオンラインバックエンドに対応する
@@ -55,9 +59,11 @@ namespace PranaTactics.Networking
                     InstantiatePhotonOnlineService();
                     break;
 
+#if !EOS_DISABLE
                 case OnlineBackend.Eos:
                     InstantiateEosOnlineService();
                     break;
+#endif
 
                 default:
                     Debug.LogError(
@@ -88,6 +94,7 @@ namespace PranaTactics.Networking
             Instantiate(_photonOnlineServicePrefab);
         }
 
+#if !EOS_DISABLE
         /// <summary>
         /// Epic Online Services用のオンラインサービスを生成します。
         /// </summary>
@@ -106,5 +113,6 @@ namespace PranaTactics.Networking
 
             Instantiate(_eosOnlineServicePrefab);
         }
+#endif
     }
 }

@@ -26,7 +26,7 @@ namespace PranaTactics.Editor
                 GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
                     "Assets/Prefabs/UI/TeamRosterIcon.prefab");
                 UnitParams character = AssetDatabase.LoadAssetAtPath<UnitParams>(
-                    "Assets/Datas/CharacterAssets/Attacker.asset");
+                    "Assets/Datas/CharacterAssets/鱗堂 澪.asset");
                 GameObject instance = UnityEngine.Object.Instantiate(prefab, root.transform);
                 TeamRosterIconView icon = instance.GetComponent<TeamRosterIconView>();
                 Image portrait = instance.transform.Find("Character Portrait").GetComponent<Image>();

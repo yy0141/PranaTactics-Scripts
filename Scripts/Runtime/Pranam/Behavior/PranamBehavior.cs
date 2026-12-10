@@ -9,7 +9,9 @@ using PranaTactics.GameFlow;
 using PranaTactics.Networking;
 using PranaTactics.Prana;
 using PranaTactics.Pranam.Networking;
+#if !EOS_DISABLE
 using PranaTactics.Pranam.Networking.EOS;
+#endif
 using PranaTactics.Pranam.Networking.Local;
 using PranaTactics.Pranam.Networking.Photon;
 using PranaTactics.UI.Gameplay;
@@ -52,6 +54,10 @@ namespace PranaTactics.Pranam
         [SerializeField]
         private GameObject _pranaWorldRootContainer;
 
+        internal Transform PranaWorldRoot => _pranaWorldRootContainer != null
+            ? _pranaWorldRootContainer.transform
+            : null;
+
         /// <summary>
         /// このプラーナムを所有するユニットです。
         /// </summary>
@@ -89,6 +95,11 @@ namespace PranaTactics.Pranam
         /// 次に生成するプラーナへ割り当てるIDです。
         /// </summary>
         private int _nextPranaId;
+
+        /// <summary>
+        /// 同期済みの罠からローカル生成するシールドの負数IDです。
+        /// </summary>
+        private int _nextTrapShieldId = -1;
 
         /// <summary>
         /// 次に使用対象Pranamの状態をログへ出力できる時刻です。
@@ -147,6 +158,54 @@ namespace PranaTactics.Pranam
         public int UseCount
         {
             get; private set;
+        }
+
+        /// <summary>
+        /// 生成済みの斬撃が、対象への脅威として現在も有効か照会します。
+        /// </summary>
+        internal bool HasOperatorMeleeThreat(UnitBehavior target)
+        {
+            foreach (GameObject prana in _pranaObjects.Values)
+            {
+                if (prana != null && prana.TryGetComponent(out AttackerPranaBase slash) &&
+                    slash.CanThreatenForOperator(target))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool HasActiveMeleeAttack
+        {
+            get
+            {
+                bool hasMeleeWeapon = false;
+                foreach (PranamBase pranam in _pranams)
+                {
+                    if (pranam is AttackerBase attacker)
+                    {
+                        hasMeleeWeapon = true;
+                        if (attacker.IsAttackSequenceActive)
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                if (hasMeleeWeapon)
+                {
+                    foreach (GameObject prana in _pranaObjects.Values)
+                    {
+                        if (prana != null && prana.GetComponent<AttackerPranaBase>() != null)
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
         }
 
         public bool IsUseInProgress
@@ -686,6 +745,11 @@ namespace PranaTactics.Pranam
                 _unitBehavior.RecordAttack();
             }
 
+            if (activePranam is SniperBase)
+            {
+                _unitBehavior.RecordSniperShot();
+            }
+
             if (healthCost > 0.0f)
             {
                 _unitBehavior.ApplyDamage(
@@ -716,6 +780,12 @@ namespace PranaTactics.Pranam
                 isMain,
                 number,
                 recoveryTime);
+
+            if (_unitBehavior?.GetMicroUnitBehavior()?.CanAiFireWhileMoving == true &&
+                GetActiveRuntimePranam() is GunnerBase or ShooterBase)
+            {
+                return;
+            }
 
             _unitBehavior?.LockMovement(
                 Mathf.Max(
@@ -1127,12 +1197,15 @@ namespace PranaTactics.Pranam
             }
 
             int sourcePranamSlot = -1;
+            int sourceControl = -1;
             if (_pranaObjects.TryGetValue(pranaId, out GameObject pranaObject) &&
                 pranaObject != null && pranaObject.TryGetComponent(out PranaBase prana))
             {
                 sourcePranamSlot = prana.SourcePranamNumber;
+                sourceControl = prana.SourceControl;
             }
 
+#if !EOS_DISABLE
             if (_network is EosPranamNetwork eosNetwork)
             {
                 if (destroyPrana)
@@ -1144,7 +1217,7 @@ namespace PranaTactics.Pranam
                         damage,
                         hitSlowdownRatio,
                         hitSlowdownDurationSeconds,
-                        sourcePranamSlot);
+                        sourcePranamSlot, sourceControl);
                 }
                 else
                 {
@@ -1154,11 +1227,12 @@ namespace PranaTactics.Pranam
                         damage,
                         hitSlowdownRatio,
                         hitSlowdownDurationSeconds,
-                        sourcePranamSlot);
+                        sourcePranamSlot, sourceControl);
                 }
 
                 return;
             }
+#endif
 
             UnitManager unitManager =
                 UnitManager.Instance;
@@ -1176,7 +1250,7 @@ namespace PranaTactics.Pranam
                 damage,
                 hitSlowdownRatio,
                 hitSlowdownDurationSeconds,
-                sourcePranamSlot);
+                sourcePranamSlot, sourceControl);
 
             if (destroyPrana)
             {
@@ -1197,13 +1271,17 @@ namespace PranaTactics.Pranam
         /// <param name="sourcePranamSlot">
         /// 発射時の兵装スロットです。不明な場合は-1です。
         /// </param>
+        /// <param name="sourceControl">
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は現在の操作状態を使用します。
+        /// </param>
         public void ApplyHit(
             int playerId,
             int viewId,
             float damage,
             float hitSlowdownRatio = 0.0f,
             float hitSlowdownDurationSeconds = 0.0f,
-            int sourcePranamSlot = -1)
+            int sourcePranamSlot = -1,
+            int sourceControl = -1)
         {
             UnitManager unitManager =
                 UnitManager.Instance;
@@ -1252,7 +1330,7 @@ namespace PranaTactics.Pranam
                     playerId,
                     damage,
                     IsMain ? CombatFeedbackSide.Main : CombatFeedbackSide.Sub,
-                    sourcePranamSlot);
+                    sourcePranamSlot, sourceControl);
             }
             else
             {
@@ -1275,8 +1353,64 @@ namespace PranaTactics.Pranam
         /// </param>
         public void DestroyPrana(int pranaId)
         {
+            if (pranaId < 0)
+            {
+                ApplyDestroyPrana(pranaId);
+                return;
+            }
+
             _network?.DestroyPrana(
                 pranaId);
+        }
+
+        /// <summary>
+        /// 選択中のパルマに、同期済みの罠に対する自動防御を適用します。
+        /// </summary>
+        internal void ApplyTrapDefense(Vector3 origin)
+        {
+            if (!_isRecovering && GetActiveRuntimePranam() is LocalizedShieldBehavior shield)
+            {
+                shield.ApplyTrapDefense(origin);
+            }
+        }
+
+        /// <summary>
+        /// この管理コンポーネントが所有する有効なシールドを収集します。
+        /// </summary>
+        internal void CollectTrapShields(List<ShieldPranaBase> shields)
+        {
+            foreach (GameObject instance in _pranaObjects.Values)
+            {
+                ShieldPranaBase shield = instance != null ? instance.GetComponent<ShieldPranaBase>() : null;
+                if (shield != null && shield.CanBlockTrap)
+                {
+                    shields.Add(shield);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 同期済みの罠に対するシールドを即座に生成し、生成要求を再送信しません。
+        /// </summary>
+        /// <remarks>
+        /// 通常のネットワーク生成IDと衝突しない負数IDを使い、破棄もローカルで行います。
+        /// </remarks>
+        internal bool TryApplyTrapShield(string prefabPath, Vector3 position,
+            Quaternion rotation, PranamContext generation)
+        {
+            GameObject prefab = Resources.Load<GameObject>(prefabPath);
+            ShieldPranaBase prefabShield = prefab != null ? prefab.GetComponent<ShieldPranaBase>() : null;
+            if (prefabShield == null ||
+                !prefabShield.TryCreateSpawnSnapshot(generation, 1, out PranamContext snapshot))
+            {
+                return false;
+            }
+
+            snapshot.Id = _nextTrapShieldId--;
+            ApplyInstantiate(prefabPath, position, rotation, snapshot);
+            return _pranaObjects.TryGetValue(snapshot.Id, out GameObject instance) &&
+                instance != null && instance.GetComponent<ShieldPranaBase>() is ShieldPranaBase shield &&
+                shield.CanBlockTrap;
         }
 
         /// <summary>
@@ -1466,6 +1600,7 @@ namespace PranaTactics.Pranam
 
                     break;
 
+#if !EOS_DISABLE
                 case NetworkMode.Eos:
                     {
                         EosPranamNetwork eosNetwork =
@@ -1480,6 +1615,7 @@ namespace PranaTactics.Pranam
 
                         break;
                     }
+#endif
 
                 default:
                     _network =
@@ -1522,7 +1658,7 @@ namespace PranaTactics.Pranam
         /// スロット直下の<see cref="GameObject.activeSelf"/>で判定します。
         /// PranamBaseがスロットの子階層にある構成にも対応します。
         /// </remarks>
-        private PranamBase GetActiveRuntimePranam()
+        internal PranamBase GetActiveRuntimePranam()
         {
             Transform slotRoot =
                 GetPranamSlotRoot();

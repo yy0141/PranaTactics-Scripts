@@ -45,8 +45,12 @@ namespace PranaTactics.Pranam
                 return;
             }
 
+            Vector3 generatePosition =
+                CalculateGeneratePosition(
+                    ownerMicroUnit.transform);
+
             UnitBehavior targetUnit =
-                GetAttackTarget();
+                GetGunnerTarget(generatePosition);
 
             if (!TryGetTargetPlayerId(
                     targetUnit,
@@ -55,17 +59,12 @@ namespace PranaTactics.Pranam
                 return;
             }
 
-            Vector3 generatePosition =
-                CalculateGeneratePosition(
-                    ownerMicroUnit.transform);
+            if (!TryCreateAttackObject(_playerId, ref generatePosition, targetPlayerId))
+            {
+                return;
+            }
 
-            CreateAttackObject(
-                _playerId,
-                generatePosition,
-                targetPlayerId);
-
-            _pranamBehavior.RequestPranamSound(
-                GunnerData,
+            RequestFireSound(
                 PranamSoundEvent.Fire,
                 generatePosition,
                 ownerMicroUnit.transform.forward);

@@ -1,5 +1,27 @@
 namespace PranaTactics.Board
 {
+    /// <summary>
+    /// 対象Unitに公開された発動予兆だけを、通信命令とは独立して回避処理へ渡します。
+    /// </summary>
+    public sealed class BoardTrapThreat
+    {
+        public int X { get; }
+        public int Y { get; }
+        public float Radius { get; }
+        public float RemainingSeconds { get; }
+
+        /// <summary>
+        /// 確定した検知の位置、効果半径と発動までの時間をコピーします。
+        /// </summary>
+        public BoardTrapThreat(int x, int y, float radius, float remainingSeconds)
+        {
+            X = x;
+            Y = y;
+            Radius = radius;
+            RemainingSeconds = remainingSeconds;
+        }
+    }
+
     public enum BoardTrapCommand
     {
         RequestPlacement,
@@ -28,5 +50,7 @@ namespace PranaTactics.Board
         public string PrefabPath { get; set; }
         public string SoundProfileId { get; set; }
         public int TargetId { get; set; } = -1;
+        public int SourceControl { get; set; } = -1;
+        public float WeaponAttackMultiplier { get; set; } = 1.0f;
     }
 }

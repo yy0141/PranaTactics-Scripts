@@ -8,20 +8,24 @@ namespace PranaTactics.UI.Screens
     /// <summary>
     /// 設定への入口となるメニューを一度だけ生成し、表示を再利用します。
     /// </summary>
-    public sealed class GameMenuView
+    [DisallowMultipleComponent]
+    public sealed class GameMenuView : MonoBehaviour
     {
         public RectTransform Root
         {
-            get;
+            get; private set;
         }
 
-        private readonly RectTransform _tutorial;
+        private RectTransform _tutorial;
 
-        private readonly RectTransform _back;
+        private RectTransform _back;
 
-        private readonly RectTransform _quit;
+        private RectTransform _quit;
 
-        public GameMenuView(
+        /// <summary>
+        /// 表示ルートへViewを配置し、既存の定義から部品を構築します。
+        /// </summary>
+        public static GameMenuView Create(
             Transform parent,
             TMP_FontAsset font,
             Action openSettings,
@@ -31,8 +35,25 @@ namespace PranaTactics.UI.Screens
             Action back)
         {
             var elements = new SettingsUiElements(font);
+            RectTransform root = elements.Panel("GameMenu", parent, new Color(0.015f, 0.025f, 0.04f, 0.78f)).rectTransform;
+            GameMenuView view = root.gameObject.AddComponent<GameMenuView>();
+            view.Initialize(font, openSettings, close, quit, tutorial, back);
+            return view;
+        }
 
-            Root = elements.Panel("GameMenu", parent, new Color(0.015f, 0.025f, 0.04f, 0.78f)).rectTransform;
+        /// <summary>
+        /// ルートの表示部品を初期化します。
+        /// </summary>
+        private void Initialize(TMP_FontAsset font,
+            Action openSettings,
+            Action close,
+            Action quit,
+            Action tutorial,
+            Action back)
+        {
+            var elements = new SettingsUiElements(font);
+
+            Root = (RectTransform)transform;
             SettingsUiElements.Stretch(Root);
             RectTransform panel = elements.Panel("Panel", Root, new Color(0.063f, 0.094f, 0.122f, 1.0f)).rectTransform;
 

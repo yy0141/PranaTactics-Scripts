@@ -23,7 +23,7 @@ namespace PranaTactics.Match.Results
         public IReadOnlyList<UnitResult> Units { get; }
 
         /// <summary>
-        /// チーム順位と撃破数順位を確定し、同率首位を引き分けとして扱います。
+        /// チーム順位と戦績順位を確定し、チームの同率首位を引き分けとして扱います。
         /// </summary>
         public MatchResultSnapshot(int localPlayerId, int localTeamId, IEnumerable<TeamResult> teams, IEnumerable<UnitResult> units)
         {
@@ -31,7 +31,10 @@ namespace PranaTactics.Match.Results
             LocalTeamId = localTeamId;
             List<TeamResult> orderedTeams = teams.OrderBy(team => team.Rank).ThenBy(team => team.TeamId).ToList();
             Teams = orderedTeams.AsReadOnly();
-            Units = units.OrderByDescending(unit => unit.Kills).ThenBy(unit => unit.TeamId).ThenBy(unit => unit.PlayerId).ToList().AsReadOnly();
+            Units = units.OrderByDescending(unit => unit.Kills)
+                .ThenByDescending(unit => unit.DamageDealt)
+                .ThenBy(unit => unit.DamageReceived)
+                .ThenBy(unit => unit.TeamId).ThenBy(unit => unit.PlayerId).ToList().AsReadOnly();
             TeamResult localTeam = orderedTeams.Find(team => team.TeamId == localTeamId);
             Outcome = localTeam == null || localTeam.Rank > 1
                 ? MatchOutcome.Defeat
@@ -77,6 +80,19 @@ namespace PranaTactics.Match.Results
         public float DamageDealt { get; }
         public float DamageReceived { get; }
         public bool IsAlive { get; }
+        public bool HasPlayerBreakdown { get; }
+        public int PlayerKills { get; }
+        public float PlayerDamageDealt { get; }
+        public float PlayerDamageReceived { get; }
+
+        /// <summary>
+        /// ランキングの比較対象となる戦績がすべて一致するか確認します。
+        /// </summary>
+        public bool HasSameRankingScore(UnitResult other)
+        {
+            return other != null && Kills == other.Kills &&
+                DamageDealt == other.DamageDealt && DamageReceived == other.DamageReceived;
+        }
 
         /// <summary>
         /// シーン内オブジェクトを参照せずに表示値を保存します。
@@ -84,7 +100,9 @@ namespace PranaTactics.Match.Results
         /// <param name="kills">
         /// 全攻撃者の中で最大貢献者になった敵の数です。
         /// </param>
-        public UnitResult(int playerId, int teamId, string name, string role, int kills, float damageDealt, float damageReceived, bool isAlive)
+        public UnitResult(int playerId, int teamId, string name, string role, int kills, float damageDealt, float damageReceived,
+            bool isAlive, bool hasPlayerBreakdown = false, int playerKills = 0,
+            float playerDamageDealt = 0.0f, float playerDamageReceived = 0.0f)
         {
             PlayerId = playerId;
             TeamId = teamId;
@@ -94,6 +112,10 @@ namespace PranaTactics.Match.Results
             DamageDealt = damageDealt;
             DamageReceived = damageReceived;
             IsAlive = isAlive;
+            HasPlayerBreakdown = hasPlayerBreakdown;
+            PlayerKills = playerKills;
+            PlayerDamageDealt = playerDamageDealt;
+            PlayerDamageReceived = playerDamageReceived;
         }
     }
 
@@ -107,6 +129,10 @@ namespace PranaTactics.Match.Results
         public int TeamId;
         public string Name;
         public string Role;
+        /// <summary>
+        /// 撃破後もキャラクター画像と装備構成を参照するためのUnit名です。
+        /// </summary>
+        public string CharacterName;
         public bool IsAlive = true;
         public int Revision;
         public string RoundId;
@@ -131,6 +157,30 @@ namespace PranaTactics.Match.Results
         /// 全攻撃者の中で最大の撃破貢献を行ったユニットです。
         /// </summary>
         public int CreditedPlayerId = -1;
+        /// <summary>
+        /// 現在プレイヤーが操作しているかどうかです。
+        /// </summary>
+        public bool IsPlayerControlled;
+        /// <summary>
+        /// 試合中にプレイヤーへ操作権限が渡ったことがあるかどうかです。
+        /// </summary>
+        public bool HasPlayerControl;
+        /// <summary>
+        /// 試合中にAIが操作したことがあるかどうかです。
+        /// </summary>
+        public bool HasAIControl;
+        /// <summary>
+        /// プレイヤー操作中に受けた実ダメージです。
+        /// </summary>
+        public float PlayerDamageReceived;
+        /// <summary>
+        /// 致死攻撃を生成した操作側がプレイヤーかどうかです。
+        /// </summary>
+        public bool FatalAttackWasPlayerControlled;
+        /// <summary>
+        /// 最大貢献Unit内の操作側別比較でプレイヤー側が撃破を獲得したかどうかです。
+        /// </summary>
+        public bool CreditedToPlayerControl;
         public List<DamageSourceRecord> Sources = new();
     }
 
@@ -142,5 +192,13 @@ namespace PranaTactics.Match.Results
     {
         public int PlayerId;
         public float Damage;
+        /// <summary>
+        /// プレイヤーが発射・設置した攻撃による実ダメージです。
+        /// </summary>
+        public float PlayerDamage;
+        /// <summary>
+        /// この攻撃元の最後の有効ダメージを生成した操作側です。
+        /// </summary>
+        public bool LastAttackWasPlayerControlled;
     }
 }

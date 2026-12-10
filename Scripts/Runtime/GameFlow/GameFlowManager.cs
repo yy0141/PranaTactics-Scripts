@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 using PranaTactics.GameFlow.States;
@@ -101,7 +102,9 @@ namespace PranaTactics.GameFlow
         private SoloStageSession _soloStages;
 
         public SoloStageSession SoloStages => _soloStages ??= new SoloStageSession(
-            SoloStageCatalog.Load(), new PlayerPrefsSoloStageProgressStore());
+            SoloStageCatalog.Load(),
+            new PlayerPrefsSoloStageProgressStore(),
+            () => GameBuildSettings.UnlockAllStagesForDebug);
 
         public bool HasSelectedSoloStage => IsSoloPlay &&
             GameModeId == GameModeRegistry.k_DefaultModeId && _soloStages?.SelectedStage != null;
@@ -396,9 +399,12 @@ namespace PranaTactics.GameFlow
         /// </summary>
         public void ReloadSoloBattleConfiguration()
         {
+            IReadOnlyList<string> members = PranaTactics.Match.Solo.Formation.SoloFormationService.Book.Members;
+            SoloCharacterSelectionContext.SetCharacter(members[0]);
             _soloBattleConfiguration = HasSelectedSoloStage
                 ? SoloStages.BeginBattle()
                 : SoloBattleConfigurationLoader.Load();
+            _soloBattleConfiguration = _soloBattleConfiguration.WithPlayerFormation(members);
             InitializeMatchSettings();
         }
 

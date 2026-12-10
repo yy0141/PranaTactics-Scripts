@@ -1,6 +1,7 @@
 using UnityEngine;
 
 using PranaTactics.Audio;
+using PranaTactics.Prana;
 using PranaTactics.Unit;
 
 namespace PranaTactics.Pranam
@@ -38,10 +39,30 @@ namespace PranaTactics.Pranam
                 return false;
             }
 
-            targetUnit =
-                GetAttackTarget();
+            targetUnit = AiProjectileClearance.IsAiOwner(_playerId)
+                ? GetAttackTarget(HasClearShot)
+                : GetAttackTarget();
 
             return targetUnit != null;
+        }
+
+        /// <summary>
+        /// 照準を開始する前に、手元から敵の中心への狙撃線を確認します。
+        /// </summary>
+        private bool HasClearShot(UnitBehavior target)
+        {
+            if (!TryGetTargetCenterPosition(target, out Vector3 aim))
+            {
+                return false;
+            }
+
+            Vector3 origin = CalculateGeneratePosition(MicroUnitBehavior.transform, out _);
+            if (PalmShotPresentation.TryGetOrigin(_unitBehavior, IsMain, aim, out Vector3 palm))
+            {
+                origin = palm;
+            }
+
+            return AiProjectileClearance.CanLaunch(SniperData, origin, origin, aim);
         }
 
         protected override bool FireSniperShot(
@@ -77,6 +98,11 @@ namespace PranaTactics.Pranam
                 CalculateGeneratePosition(
                     ownerMicroUnit.transform,
                     out Vector3 ownerForward);
+            bool usesPalmShot = PalmShotPresentation.TryGetOrigin(_unitBehavior, IsMain, targetPosition, out Vector3 palmOrigin);
+            if (usesPalmShot)
+            {
+                generatePosition = palmOrigin;
+            }
 
             Quaternion generateRotation =
                 CalculateGenerateRotation(
@@ -84,17 +110,27 @@ namespace PranaTactics.Pranam
                     targetPosition,
                     ownerForward);
 
+            if (AiProjectileClearance.IsAiOwner(_playerId) &&
+                !AiProjectileClearance.CanLaunch(SniperData, generatePosition, generatePosition, targetPosition))
+            {
+                return false;
+            }
+
             CreateAttackObject(
                 _playerId,
                 generatePosition,
                 generateRotation,
-                targetPlayerId);
+                targetPlayerId,
+                usesPalmShot);
 
             Vector3 soundForward =
                 generateRotation *
                 Vector3.forward;
 
-            _pranamBehavior.RequestPranamSound(
+            PalmShotPresentation.RequestFireSound(
+                _pranamBehavior,
+                ownerMicroUnit,
+                IsMain,
                 SniperData,
                 PranamSoundEvent.Fire,
                 generatePosition,

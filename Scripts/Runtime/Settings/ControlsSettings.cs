@@ -41,6 +41,10 @@
 
         public string MacroViewResetKey { get; set; } = "R";
 
+        public string MacroHeightDisplayKey { get; set; } = "H";
+
+        public string MacroHudToggleKey { get; set; } = "F";
+
         public string MapKey { get; set; } = "M";
 
         public string WalkKey { get; set; } = "Shift";

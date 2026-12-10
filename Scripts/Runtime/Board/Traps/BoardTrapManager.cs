@@ -65,6 +65,61 @@ namespace PranaTactics.Board
         private int? _previewObserverTeam;
 
         /// <summary>
+        /// 味方に公開済みの設置情報だけを、変更可能な内部データから分離して取得します。
+        /// </summary>
+        public IReadOnlyList<BoardTrapMessage> CaptureAlliedTraps(int teamId)
+        {
+            var result = new List<BoardTrapMessage>();
+            foreach (BoardTrapMessage trap in _registry.Traps)
+            {
+                if (trap.OwnerTeamId == teamId)
+                {
+                    result.Add(new BoardTrapMessage
+                    {
+                        TrapId = trap.TrapId,
+                        OwnerId = trap.OwnerId,
+                        OwnerTeamId = trap.OwnerTeamId,
+                        X = trap.X,
+                        Y = trap.Y,
+                        Floor = trap.Floor,
+                        Range = trap.Range,
+                        PrefabPath = trap.PrefabPath
+                    });
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 自身に発動予兆が確定した罠の位置と残り時間だけをAIの回避へ公開します。
+        /// </summary>
+        public IReadOnlyList<BoardTrapThreat> CaptureTriggeredThreats(int targetId)
+        {
+            var result = new List<BoardTrapThreat>();
+            foreach (BoardTrapMessage trap in _registry.Traps)
+            {
+                if (_pending.TryGetRemaining(trap.TrapId, targetId, out float remaining))
+                {
+                    float radius = 0.0f;
+                    if (_pranas.TryGetValue(trap.TrapId, out TrapperPranaBase prana) && prana != null)
+                    {
+                        if (prana.TrapData is ExplosiveTrapperPranamData explosive && explosive.Explosion != null)
+                        {
+                            radius = explosive.Explosion.Radius;
+                        }
+                        else if (prana.TrapData is StealthBreakTrapperPranamData stealthBreak)
+                        {
+                            radius = stealthBreak.EffectRadius;
+                        }
+                    }
+                    result.Add(new BoardTrapThreat(trap.X, trap.Y, radius, remaining));
+                }
+            }
+            return result;
+        }
+
+        /// <summary>
         /// ローカル確認シーンで、設置者を生成せずに兵装データから罠を設置します。
         /// </summary>
         /// <remarks>
@@ -118,7 +173,7 @@ namespace PranaTactics.Board
         /// </summary>
         public bool CanPlaceAt(Vector2Int coordinate)
         {
-            return _board.GetMicroPhaseHexCell(coordinate.x, coordinate.y) != null && !_registry.Contains(coordinate);
+            return !_registry.Contains(coordinate) && _board.TryGetMicroPhaseSurfacePosition(coordinate, out _);
         }
 
         /// <summary>
@@ -131,6 +186,7 @@ namespace PranaTactics.Board
                 Command = BoardTrapCommand.RequestPlacement,
                 TrapId = Guid.NewGuid().ToString("N"),
                 OwnerId = ownerId,
+                SourceControl = UnitManager.Instance != null && UnitManager.Instance.IsAIControlledUnit(ownerId) ? 0 : 1,
                 IsMain = weapon.IsMain,
                 Slot = weapon.Number,
                 X = coordinate.x,
@@ -179,6 +235,7 @@ namespace PranaTactics.Board
 
             request.Command = BoardTrapCommand.Placed;
             request.OwnerTeamId = unit.GetTeamId();
+            request.WeaponAttackMultiplier = unit.GetUnitStatus()?.WeaponPowerMultiplier ?? 1.0f;
             request.Range = data.TriggerRange;
             request.Floor = _board.GetMicroPhaseHexCell(request.X, request.Y).GetFloor();
             request.ActivationDelay = data.ActivationDelay;
@@ -241,10 +298,13 @@ namespace PranaTactics.Board
             }
 
             GameObject prefab = Resources.Load<GameObject>(message.PrefabPath);
-            HexCell cell = _board.GetMicroPhaseHexCell(message.X, message.Y);
-            if (prefab == null || prefab.GetComponent<TrapperPranaBase>() == null || cell == null ||
-                !cell.TryGetSurfacePosition(out Vector3 surfacePosition) || !_registry.TryPlace(message))
+            TrapperBase weapon = FindWeapon(message);
+            if (prefab == null || prefab.GetComponent<TrapperPranaBase>() == null ||
+                !_board.TryGetMicroPhaseSurfacePosition(new Vector2Int(message.X, message.Y), out Vector3 surfacePosition) ||
+                !_registry.TryPlace(message))
             {
+                _processed.Add(message.TrapId);
+                weapon?.ApplyPlacementResult(false);
                 Debug.LogError($"罠の配置情報を適用できません。Trap={message.TrapId}", this);
                 return;
             }
@@ -253,8 +313,8 @@ namespace PranaTactics.Board
             GameObject instance = Instantiate(prefab, surfacePosition, Quaternion.identity, transform);
             TrapperPranaBase trap = instance.GetComponent<TrapperPranaBase>();
             _pranas.Add(message.TrapId, trap);
-            TrapperBase weapon = FindWeapon(message);
-            trap.InitializePlacement(message, previewData != null ? previewData : weapon != null ? weapon.TrapData : null);
+            trap.InitializePlacement(message, previewData != null ? previewData : weapon != null ? weapon.TrapData : null,
+                previewData != null ? transform : weapon != null ? weapon.PranaWorldRoot : null);
             weapon?.ApplyPlacementResult(true);
             PlayTrapSound(trap.TrapData, PranamSoundEvent.TrapPlace, instance.transform.position);
             RefreshHighlights();
@@ -347,7 +407,8 @@ namespace PranaTactics.Board
                 UnitBehavior target = units != null && units.TryGetUnit(message.TargetId, out UnitBehavior found) ? found : null;
                 if (trap != null)
                 {
-                    PlayTrapSound(trap.TrapData, PranamSoundEvent.TrapActivate, trap.transform.position);
+                    PlayTrapSound(trap.TrapData, PranamSoundEvent.TrapActivate,
+                        trap.transform.position, trap.OwnerPlayerId);
                     trap.Activate(target);
                 }
             }
@@ -376,25 +437,52 @@ namespace PranaTactics.Board
                 return null;
             }
 
-            foreach (TrapperBase weapon in unit.GetComponentsInChildren<TrapperBase>(true))
+            TacticalMapUnitBehavior tacticalMap = unit.TacticalMapUnitBehavior;
+            Transform slots = message.IsMain ? tacticalMap?.GetMainPranamTransform() : tacticalMap?.GetSubPranamTransform();
+            if (slots == null || message.Slot < 0 || message.Slot >= slots.childCount)
             {
-                if (weapon.IsMain == message.IsMain && weapon.Number == message.Slot)
-                {
-                    return weapon;
-                }
+                return null;
             }
-            return null;
+
+            TrapperBase weapon = slots.GetChild(message.Slot).GetComponentInChildren<TrapperBase>(true);
+            return weapon != null && weapon.IsRuntimeReady && weapon.IsMain == message.IsMain &&
+                weapon.Number == message.Slot ? weapon : null;
         }
 
         /// <summary>
         /// 全クライアントで確定イベントに対応する兵装音を一度再生します。
         /// </summary>
-        private static void PlayTrapSound(TrapperPranamData data, PranamSoundEvent soundEvent, Vector3 position)
+        /// <remarks>
+        /// 起動時の設置者には距離減衰のない2D音、それ以外には罠の位置から3D音を再生します。
+        /// 設置者へ3D音を重ねないことで、罠の近くでも同じ起動音が二重に鳴ることを防ぎます。
+        /// </remarks>
+        /// <param name="ownerId">
+        /// 起動した罠の設置者IDです。設置音など設置者向けフィードバックが不要な場合は未指定にします。
+        /// </param>
+        private static void PlayTrapSound(TrapperPranamData data, PranamSoundEvent soundEvent,
+            Vector3 position, int ownerId = -1)
         {
-            if (data != null && data.SoundProfile != null &&
-                data.SoundProfile.TryGetCue(soundEvent, out SoundCue cue))
+            if (data == null || data.SoundProfile == null ||
+                !data.SoundProfile.TryGetCue(soundEvent, out SoundCue cue))
             {
-                SoundManager.Instance?.PlayCueAtPosition(cue, position);
+                return;
+            }
+
+            SoundManager sounds = SoundManager.Instance;
+            if (sounds == null)
+            {
+                return;
+            }
+
+            UnitManager units = UnitManager.Instance;
+            if (soundEvent == PranamSoundEvent.TrapActivate && ownerId >= 0 &&
+                units != null && units.ControlledUnitId == ownerId)
+            {
+                sounds.PlayCue2D(cue);
+            }
+            else
+            {
+                sounds.PlayCueAtPosition(cue, position);
             }
         }
 

@@ -1,6 +1,9 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 using PranaTactics.Combat;
+using PranaTactics.Pranam;
 
 namespace PranaTactics.Audio
 {
@@ -11,14 +14,54 @@ namespace PranaTactics.Audio
     public sealed class CombatFeedbackProfile : ScriptableObject
     {
         /// <summary>
-        /// 敵UnitのHPが減少したときの確認音です。
+        /// カテゴリー別・Option個別の設定がない場合に使用する命中確認音です。
         /// </summary>
+        [Header("Default Unit Hit")]
         [SerializeField]
         private SoundCue _unitHitCue;
 
         /// <summary>
+        /// AttackerによるUnit命中の確認音です。
+        /// </summary>
+        [Header("Unit Hit by Category")]
+        [SerializeField]
+        private SoundCue _attackerUnitHitCue;
+
+        /// <summary>
+        /// ShooterによるUnit命中の確認音です。
+        /// </summary>
+        [SerializeField]
+        private SoundCue _shooterUnitHitCue;
+
+        /// <summary>
+        /// GunnerによるUnit命中の確認音です。
+        /// </summary>
+        [SerializeField]
+        private SoundCue _gunnerUnitHitCue;
+
+        /// <summary>
+        /// SniperによるUnit命中の確認音です。
+        /// </summary>
+        [SerializeField]
+        private SoundCue _sniperUnitHitCue;
+
+        /// <summary>
+        /// DefenseによるUnit命中の確認音です。
+        /// </summary>
+        [SerializeField]
+        private SoundCue _defenseUnitHitCue;
+
+        /// <summary>
+        /// Optionの兵装データごとに指定する命中確認音です。
+        /// </summary>
+        [Header("Unit Hit by Option")]
+        [SerializeField]
+        private List<PranamUnitHitCueEntry> _optionUnitHitCues = new();
+
+        /// <summary>
         /// 敵の防御耐久値が減少したときの確認音です。
         /// </summary>
+        [Header("Other Feedback")]
         [SerializeField]
         private SoundCue _defenseHitCue;
 
@@ -65,12 +108,15 @@ namespace PranaTactics.Audio
         /// <summary>
         /// 攻撃結果に対応する確認音を取得します。
         /// </summary>
-        public SoundCue GetCue(CombatFeedbackKind kind)
+        /// <param name="sourcePranam">
+        /// Unit命中の発動元となった兵装データです。不明な場合は既定音を使用します。
+        /// </param>
+        public SoundCue GetCue(CombatFeedbackKind kind, PranamData sourcePranam = null)
         {
             switch (kind)
             {
                 case CombatFeedbackKind.UnitHit:
-                    return _unitHitCue;
+                    return GetUnitHitCue(sourcePranam);
                 case CombatFeedbackKind.DefenseHit:
                     return _defenseHitCue;
                 case CombatFeedbackKind.Elimination:
@@ -78,6 +124,39 @@ namespace PranaTactics.Audio
                 default:
                     return null;
             }
+        }
+
+        /// <summary>
+        /// Option個別、カテゴリー、既定値の順で命中確認音を選択します。
+        /// </summary>
+        private SoundCue GetUnitHitCue(PranamData sourcePranam)
+        {
+            if (sourcePranam == null)
+            {
+                return _unitHitCue;
+            }
+
+            if (_optionUnitHitCues != null)
+            {
+                foreach (PranamUnitHitCueEntry entry in _optionUnitHitCues)
+                {
+                    if (entry != null && entry.Pranam == sourcePranam && entry.Cue != null)
+                    {
+                        return entry.Cue;
+                    }
+                }
+            }
+
+            SoundCue categoryCue = sourcePranam switch
+            {
+                AttackerPranamData => _attackerUnitHitCue,
+                ShooterPranamData => _shooterUnitHitCue,
+                GunnerPranamData => _gunnerUnitHitCue,
+                SniperPranamData => _sniperUnitHitCue,
+                DefencePranamData => _defenseUnitHitCue,
+                _ => null
+            };
+            return categoryCue != null ? categoryCue : _unitHitCue;
         }
 
         /// <summary>
@@ -95,5 +174,27 @@ namespace PranaTactics.Audio
                 : _hitDuckDecibels;
             return Mathf.Pow(10.0f, -decibels / 20.0f);
         }
+    }
+
+    /// <summary>
+    /// Optionの兵装データと、専用のUnit命中確認音を対応付けます。
+    /// </summary>
+    [Serializable]
+    public sealed class PranamUnitHitCueEntry
+    {
+        /// <summary>
+        /// 個別に確認音を設定するOptionの兵装データです。
+        /// </summary>
+        [SerializeField]
+        private PranamData _pranam;
+
+        /// <summary>
+        /// 指定した兵装でUnitへ命中したときの確認音です。
+        /// </summary>
+        [SerializeField]
+        private SoundCue _cue;
+
+        public PranamData Pranam => _pranam;
+        public SoundCue Cue => _cue;
     }
 }

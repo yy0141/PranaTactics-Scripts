@@ -32,9 +32,7 @@ namespace PranaTactics.UI.Screens
         {
             try
             {
-                AsyncOperation operation = SceneManager.LoadSceneAsync(
-                    "SettingsUIScene",
-                    LoadSceneMode.Additive);
+                AsyncOperation operation = UiSceneNavigation.LoadAdditive("SettingsUIScene");
 
                 while (!operation.isDone)
                 {

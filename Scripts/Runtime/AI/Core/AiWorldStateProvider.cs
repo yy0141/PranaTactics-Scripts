@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 using PranaTactics.Match;
+using PranaTactics.Board;
 using PranaTactics.Match.Phases;
 using PranaTactics.Unit;
 
@@ -302,6 +303,9 @@ namespace PranaTactics.AI.Solo
                         ObservedSpeed = contact.ObservedSpeed,
                         IsMoving = contact.IsMoving,
                         ContactConfidence = contact.Confidence,
+                        WasStealthObserved = contact.WasStealthObserved,
+                        IsGravityRestrained = contact.State >= AiContactState.MapTracked && contact.WasGravityRestrained,
+                        IsStealthSuppressed = contact.State >= AiContactState.MapTracked && contact.WasStealthSuppressed,
                         EstimatedPranaRatio = estimatedRatio,
                         PranaEstimateConfidence = estimateConfidence,
                         RoleId = AiRoleResolver.ResolveRoleId(
@@ -309,6 +313,7 @@ namespace PranaTactics.AI.Solo
                     });
             }
 
+            BoardManager.Instance?.Decoys?.AppendSearchCoordinates(observerTeamId, snapshot.SearchCoordinates);
             return snapshot;
         }
 
@@ -409,6 +414,9 @@ namespace PranaTactics.AI.Solo
 
                     contact.State = isDirectlyObserved ? AiContactState.DirectVisible : AiContactState.MapTracked;
                     contact.HasObservedPosition = true;
+                    contact.WasStealthObserved = isStealth;
+                    contact.WasGravityRestrained = unit.IsGravityRestrained;
+                    contact.WasStealthSuppressed = unit.IsStealthSuppressed;
                     contact.LastKnownCoordinate = coordinate;
                     contact.LastKnownWorldPosition = worldPosition;
                     contact.TimeSinceLost = 0.0f;

@@ -1,5 +1,6 @@
 using UnityEngine;
 
+using PranaTactics.Prana;
 using PranaTactics.Unit;
 
 namespace PranaTactics.Pranam
@@ -82,8 +83,12 @@ namespace PranaTactics.Pranam
                 return;
             }
 
+            Vector3 generatePosition =
+                CalculateGeneratePosition(
+                    ownerMicroUnit.transform);
+
             UnitBehavior targetUnit =
-                GetAttackTarget();
+                GetGunnerTarget(generatePosition);
 
             if (!TryGetTargetPlayerId(
                     targetUnit,
@@ -114,11 +119,7 @@ namespace PranaTactics.Pranam
                 return;
             }
 
-            Vector3 generatePosition =
-                CalculateGeneratePosition(
-                    ownerMicroUnit.transform);
-
-            CreateAutomaticAttackObject(
+            _isFiring = TryCreateAutomaticAttackObject(
                 _playerId,
                 generatePosition,
                 targetPlayerId,
@@ -126,8 +127,6 @@ namespace PranaTactics.Pranam
                 actionPointCost,
                 pranaCost,
                 isFirstShot);
-
-            _isFiring = true;
         }
 
         /// <summary>
@@ -246,6 +245,11 @@ namespace PranaTactics.Pranam
         /// </summary>
         private void StopFiring()
         {
+            if (_isFiring && _unitBehavior?.MicroUnitBehavior != null &&
+                _unitBehavior.MicroUnitBehavior.TryGetComponent(out PalmShotPresentation presentation))
+            {
+                presentation.StopContinuous(_isMain);
+            }
             _isFiring = false;
         }
     }

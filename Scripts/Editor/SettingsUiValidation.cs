@@ -34,8 +34,8 @@ namespace PranaTactics.Editor
             {
                 manager.Open();
                 await Awaitable.NextFrameAsync();
-                Transform menu = manager.transform.Find("GameMenu");
-                Transform root = manager.transform.Find("SettingsScreen");
+                Transform menu = manager.GetComponentInParent<PranaTactics.UI.UiScreenRoot>().Content.Find("GameMenu");
+                Transform root = manager.GetComponentInParent<PranaTactics.UI.UiScreenRoot>().Content.Find("SettingsScreen");
 
                 Check(
                     manager.IsOpen && menu.gameObject.activeSelf && !root.gameObject.activeSelf,
@@ -57,7 +57,7 @@ namespace PranaTactics.Editor
                     Check(!MenuScenePolicy.CanReturnToLobby(scene, false), "オンライン・対象外シーンではロビーへ戻れない");
                 }
 
-                Transform confirmation = manager.transform.Find("MenuConfirmation");
+                Transform confirmation = manager.GetComponentInParent<PranaTactics.UI.UiScreenRoot>().Overlay.Find("MenuConfirmation");
 
                 menu.Find("Panel/QuitBorder/Quit").GetComponent<Button>().onClick.Invoke();
                 Check(confirmation.gameObject.activeSelf && Application.isPlaying, "終了前に確認");
@@ -127,7 +127,7 @@ namespace PranaTactics.Editor
 
                 manager.Close();
                 manager.Open();
-                Check(menu == manager.transform.Find("GameMenu"), "メニューを再生成しないこと");
+                Check(menu == manager.GetComponentInParent<PranaTactics.UI.UiScreenRoot>().Content.Find("GameMenu"), "メニューを再生成しないこと");
                 menu.Find("Panel/SettingsBorder/Settings").GetComponent<Button>().onClick.Invoke();
 
                 foreach (Button tab in root.Find("Tabs").GetComponentsInChildren<Button>(true))

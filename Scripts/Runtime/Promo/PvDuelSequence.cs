@@ -55,6 +55,9 @@ namespace PranaTactics.Promo
 
         public bool IsComplete => _stage == Stage.Complete;
 
+        public bool ShouldHideAimUi =>
+            _stage == Stage.Orbit || _stage == Stage.Ascending || _stage == Stage.Complete;
+
         public PvDuelSequence(
             PvScenario scenario,
             Dictionary<string, PvActor> actors,
@@ -101,7 +104,6 @@ namespace PranaTactics.Promo
 
             float openingDistance = 0;
             float flankDistance = 0;
-            int flankProjectileCount = 0;
 
             foreach (Gerade projectile in UnityEngine.Object.FindObjectsByType<Gerade>(
                 FindObjectsSortMode.None))
@@ -119,7 +121,6 @@ namespace PranaTactics.Promo
 
                 if (projectile.OwnerPlayerId == _flanker.Unit.PlayerId && !projectile.IsMain)
                 {
-                    flankProjectileCount++;
                     projectile.AimForCapture(_defender.Position);
                     flankDistance = Mathf.Max(flankDistance, projectile.CaptureFlightDistance);
                 }
@@ -207,7 +208,7 @@ namespace PranaTactics.Promo
                     }
                     break;
                 case Stage.Ending:
-                    if (_stageElapsed >= 0.8f && flankProjectileCount == 0)
+                    if (_stageElapsed >= 0.8f)
                     {
                         _ascentDuration = PranaTactics.Match.Phases.MatchPhaseManager.Instance.MacroTransitionDuration;
                         Transform fullMapCamera = PranaTactics.Board.BoardManager.Instance.GetMinimapCameraObject().transform;

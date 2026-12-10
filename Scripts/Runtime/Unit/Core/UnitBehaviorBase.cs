@@ -3,6 +3,7 @@ using UnityEngine;
 using UnityEngine.Serialization;
 
 using PranaTactics.Match;
+using PranaTactics.Rendering;
 using PranaTactics.UI.Gameplay;
 
 namespace PranaTactics.Unit
@@ -191,7 +192,7 @@ namespace PranaTactics.Unit
         {
             get
             {
-                return _isMovementLocked;
+                return _isMovementLocked || (_unitBehavior != null && _unitBehavior.IsGravityRestrained);
             }
         }
 
@@ -664,6 +665,11 @@ namespace PranaTactics.Unit
             GameObject cameraObject =
                 _unitCamera.gameObject;
 
+            if (isEnabled && (this is MacroUnitBehavior || this is MicroUnitBehavior))
+            {
+                GameplayCameraBackground.Configure(_unitCamera, this is MacroUnitBehavior);
+            }
+
             bool shouldKeepCameraObjectActive =
                 isEnabled ||
                 _unitCamera.GetComponent<VisionSensor>() != null;
@@ -887,7 +893,7 @@ namespace PranaTactics.Unit
         /// <returns>
         /// 移動先位置を計算できた場合は<c>true</c>です。
         /// </returns>
-        protected bool TryCalculateMoveTargetPosition(
+        protected virtual bool TryCalculateMoveTargetPosition(
             int x,
             int y,
             out Vector3 targetPosition)

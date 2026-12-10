@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -33,7 +33,7 @@ namespace PranaTactics.UI.Screens.Header
             {
                 if (s_loadOperation == null || s_loadOperation.isDone)
                 {
-                    s_loadOperation = SceneManager.LoadSceneAsync("HeaderUI", LoadSceneMode.Additive);
+                    s_loadOperation = UiSceneNavigation.LoadAdditive("HeaderUI");
                     if (s_loadOperation == null)
                     {
                         Debug.LogError("HeaderUIを読み込めませんでした。ビルドのシーン設定を確認してください。", this);

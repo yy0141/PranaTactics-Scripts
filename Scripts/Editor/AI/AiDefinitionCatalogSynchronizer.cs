@@ -105,6 +105,7 @@ namespace PranaTactics.AI.Solo.Editor
             }
 
             SerializedProperty bindings = serialized.FindProperty("_characters");
+            EnsureCharacterBindings(bindings, characters);
 
             for (int index = 0; index < bindings.arraySize; index++)
             {
@@ -112,6 +113,36 @@ namespace PranaTactics.AI.Solo.Editor
             }
 
             return serialized.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        /// <summary>
+        /// 未登録キャラクターの参照を追加し、決定済みのロールを同期できる状態にします。
+        /// </summary>
+        private static void EnsureCharacterBindings(
+            SerializedProperty bindings, IReadOnlyList<UnitParams> characters)
+        {
+            foreach (UnitParams character in characters)
+            {
+                if (character == null)
+                {
+                    continue;
+                }
+
+                bool isRegistered = false;
+                for (int index = 0; index < bindings.arraySize; index++)
+                {
+                    SerializedProperty binding = bindings.GetArrayElementAtIndex(index);
+                    isRegistered |= binding.FindPropertyRelative("_sourceCharacter").objectReferenceValue == character ||
+                        binding.FindPropertyRelative("_characterId").stringValue == character.UnitName;
+                }
+
+                if (!isRegistered)
+                {
+                    int index = bindings.arraySize;
+                    bindings.arraySize++;
+                    bindings.GetArrayElementAtIndex(index).FindPropertyRelative("_sourceCharacter").objectReferenceValue = character;
+                }
+            }
         }
 
         /// <summary>
@@ -146,6 +177,28 @@ namespace PranaTactics.AI.Solo.Editor
             CopyFloat(sourceProperties, "_diameter", definition, "_fallbackMaximumRange");
             CopyFloat(sourceProperties, "_attackPower", definition, "_fallbackExpectedDamage");
             definition.FindPropertyRelative("_fallbackPranaCost").floatValue = Mathf.Max(0, source.PranaCost);
+            if (source is TrapperPranamData trap)
+            {
+                definition.FindPropertyRelative("_fallbackMaximumRange").floatValue = trap.TriggerRange;
+                definition.FindPropertyRelative("_useMode").enumValueIndex = (int)AiWeaponUseMode.Trap;
+                definition.FindPropertyRelative("_visibilityRequirement").enumValueIndex = (int)AiVisibilityRequirement.None;
+            }
+            if (source is EnhancedRadarPranamData radar)
+            {
+                definition.FindPropertyRelative("_fallbackMaximumRange").floatValue = radar.Radius;
+                definition.FindPropertyRelative("_useMode").enumValueIndex = (int)AiWeaponUseMode.Utility;
+                definition.FindPropertyRelative("_visibilityRequirement").enumValueIndex = (int)AiVisibilityRequirement.None;
+            }
+            if (source is HopperPranamData)
+            {
+                definition.FindPropertyRelative("_useMode").enumValueIndex = (int)AiWeaponUseMode.Passive;
+                definition.FindPropertyRelative("_visibilityRequirement").enumValueIndex = (int)AiVisibilityRequirement.None;
+            }
+            if (source is AcceleratePranamData)
+            {
+                definition.FindPropertyRelative("_useMode").enumValueIndex = (int)AiWeaponUseMode.Utility;
+                definition.FindPropertyRelative("_visibilityRequirement").enumValueIndex = (int)AiVisibilityRequirement.None;
+            }
 
             Type behaviorType = typeof(PranamBase).Assembly.GetType("PranaTactics.Pranam." + source.Range);
 
@@ -191,6 +244,8 @@ namespace PranaTactics.AI.Solo.Editor
                 UnitParams.CharacterType.Shooter => AiUnitRole.Shooter,
                 UnitParams.CharacterType.Gunner => AiUnitRole.Gunner,
                 UnitParams.CharacterType.Sniper => AiUnitRole.Sniper,
+                UnitParams.CharacterType.Supporter => AiUnitRole.Supporter,
+                UnitParams.CharacterType.AllRounder => AiUnitRole.AllRounder,
                 _ => AiUnitRole.GenericSafe
             };
             binding.FindPropertyRelative("_roleId").stringValue = ResolveRoleId(role);
@@ -207,6 +262,11 @@ namespace PranaTactics.AI.Solo.Editor
                 ShooterPranamData => AiUnitRole.Shooter,
                 GunnerPranamData => AiUnitRole.Gunner,
                 SniperPranamData => AiUnitRole.Sniper,
+                TrapperPranamData => AiUnitRole.GenericSafe,
+                DecoyPranamData => AiUnitRole.GenericSafe,
+                EnhancedRadarPranamData => AiUnitRole.GenericSafe,
+                HopperPranamData => AiUnitRole.GenericSafe,
+                AcceleratePranamData => AiUnitRole.GenericSafe,
                 _ => null
             };
         }
@@ -222,6 +282,8 @@ namespace PranaTactics.AI.Solo.Editor
                 AiUnitRole.Shooter => AiRoleIds.Shooter,
                 AiUnitRole.Gunner => AiRoleIds.Gunner,
                 AiUnitRole.Sniper => AiRoleIds.Sniper,
+                AiUnitRole.Supporter => AiRoleIds.Supporter,
+                AiUnitRole.AllRounder => AiRoleIds.AllRounder,
                 _ => AiRoleIds.GenericSafe
             };
         }

@@ -1,6 +1,9 @@
 using System.Collections.Generic;
 using UnityEngine;
 
+using PranaTactics.Board;
+using PranaTactics.Prana;
+using PranaTactics.Pranam;
 using PranaTactics.Unit;
 
 namespace PranaTactics.AI.Solo
@@ -16,6 +19,100 @@ namespace PranaTactics.AI.Solo
         private const float k_LineOfSightProbeRadius = 0.08f;
 
         private static readonly HashSet<int> s_missingSensorWarnings = new HashSet<int>();
+
+        /// <summary>
+        /// 現在地または移動候補の位置で、兵装の生成点から標的に攻撃が届くかを予測します。
+        /// </summary>
+        internal static bool HasClearFireLane(UnitBehavior observer, UnitBehavior target, AiWeaponProfile weapon,
+            Vector2Int? originCell = null, Vector2Int? targetCell = null)
+        {
+            MicroUnitBehavior source = observer.GetMicroUnitBehavior();
+            MicroUnitBehavior destination = target.GetMicroUnitBehavior();
+            if (source == null || destination == null || weapon.Data == null)
+            {
+                return false;
+            }
+
+            Vector3 origin = source.transform.position;
+            Vector3 aim = destination.transform.position;
+            if (weapon.Data is SniperPranamData && SniperBase.TryGetTargetCenterPosition(target, out Vector3 center))
+            {
+                aim = center;
+            }
+
+            if (!originCell.HasValue)
+            {
+                return weapon.Data is AttackerPranamData || HasClearFireLane(observer, weapon, source.transform, origin, aim);
+            }
+
+            Vector3 originOffset = GetMicroCellOffset(source, originCell.Value);
+            Vector3 targetOffset = targetCell.HasValue ? GetMicroCellOffset(destination, targetCell.Value) : Vector3.zero;
+            return HasClearFireLane(observer, weapon, source.transform, origin + originOffset, aim + targetOffset);
+        }
+
+        /// <summary>
+        /// 現在のUnitの床面から候補セルの床面への移動量を求めます。
+        /// </summary>
+        private static Vector3 GetMicroCellOffset(MicroUnitBehavior micro, Vector2Int coordinate)
+        {
+            BoardManager board = BoardManager.Instance;
+            if (board != null &&
+                board.TryGetMicroPhaseSurfacePosition(coordinate, out Vector3 destination) &&
+                board.TryGetMicroPhaseSurfacePosition(micro.GetCurrentCoordinate(), out Vector3 current))
+            {
+                return destination - current;
+            }
+
+            return Vector3.zero;
+        }
+
+        /// <summary>
+        /// 近接は攻撃方向、遠隔は手元の位置と弾の幅を使って地形との接触を予測します。
+        /// </summary>
+        private static bool HasClearFireLane(UnitBehavior owner, AiWeaponProfile weapon, Transform source,
+            Vector3 origin, Vector3 target)
+        {
+            if (weapon.Data is AttackerPranamData)
+            {
+                Vector3 direction = target - origin;
+                return AiProjectileClearance.HasClearPath(origin, direction, direction.magnitude, k_LineOfSightProbeRadius);
+            }
+
+            Vector3 forward = source.forward;
+            Vector3 muzzle = AiProjectileClearance.GetFallbackOrigin(origin, forward, weapon.IsMain);
+            Vector3 originOffset = origin - source.position;
+            if (weapon.Data is ShooterPranamData shooter && shooter.PranamPrefab != null)
+            {
+                float diameter = ShooterBase.GetSingleTargetChargeDiameter(shooter);
+                bool usesPalm = ShooterBase.TryGetVolleyOrigin(owner, weapon.IsMain, diameter, out Vector3 center);
+                if (usesPalm)
+                {
+                    muzzle = center + originOffset;
+                }
+
+                return CanFireVolleySample(shooter, muzzle, target, diameter, usesPalm, 0) ||
+                    CanFireVolleySample(shooter, muzzle, target, diameter, usesPalm, ShooterVolleyLayout.k_ProjectileCount / 2) ||
+                    CanFireVolleySample(shooter, muzzle, target, diameter, usesPalm, ShooterVolleyLayout.k_ProjectileCount - 1);
+            }
+
+            if (PalmShotPresentation.TryGetOrigin(owner, weapon.IsMain, target - originOffset, out Vector3 palm))
+            {
+                muzzle = palm + originOffset;
+            }
+
+            return AiProjectileClearance.CanLaunch(weapon.Data, muzzle, muzzle, target);
+        }
+
+        /// <summary>
+        /// 分割弾の上端・中央・下端に相当する弾の軌道を予測します。
+        /// </summary>
+        private static bool CanFireVolleySample(ShooterPranamData shooter, Vector3 center, Vector3 target,
+            float diameter, bool usesPalm, int index)
+        {
+            Vector3 generated = center + ShooterVolleyLayout.GetLaunchOffset(index, diameter);
+            Vector3 launch = ShooterPranaBase.ResolveScatterPosition(generated, center, usesPalm ? 1 : 0);
+            return AiProjectileClearance.CanLaunch(shooter, generated, launch, target);
+        }
 
         /// <summary>
         /// 視認センサーの検出範囲内で発見した敵だけを観測対象にします。

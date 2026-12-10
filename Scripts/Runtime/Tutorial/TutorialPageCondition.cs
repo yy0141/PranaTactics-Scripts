@@ -4,6 +4,8 @@
     {
         public int CameraPanInputs;
         public int CameraResetInputs;
+        public int HeightDisplayInputs;
+        public bool HeightsVisible;
         public int MacroHudChanges;
         public bool MacroHudHidden;
         public bool HasTargetCandidate;
@@ -85,6 +87,8 @@
                     return now.CameraPanInputs > before.CameraPanInputs;
                 case "cameraReset":
                     return now.CameraResetInputs > before.CameraResetInputs;
+                case "macroHeightsShown":
+                    return now.HeightDisplayInputs > before.HeightDisplayInputs && now.HeightsVisible;
                 case "macroUiHidden":
                     return now.MacroHudChanges > before.MacroHudChanges && now.MacroHudHidden;
                 case "macroUiShown":

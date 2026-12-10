@@ -76,7 +76,7 @@ namespace PranaTactics.Editor.Promo
 
             try
             {
-                BuildReport report = BuildPipeline.BuildPlayer(options);
+                BuildReport report = GamePlayerBuild.BuildPlayer(options);
 
                 if (report.summary.result != BuildResult.Succeeded)
                 {

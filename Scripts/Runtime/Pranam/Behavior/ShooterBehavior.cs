@@ -85,8 +85,8 @@ namespace PranaTactics.Pranam
                     out Vector3 forward);
 
             bool hasGeneratedPrana =
-                GenerateDistributedPranaCube(
-                    generatePosition,
+                GenerateDistributedPranaVolley(
+                    ref generatePosition,
                     targetPlayerIds);
 
             if (!hasGeneratedPrana)

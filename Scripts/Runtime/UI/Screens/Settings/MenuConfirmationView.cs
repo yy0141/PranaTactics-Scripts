@@ -9,23 +9,39 @@ namespace PranaTactics.UI.Screens
     /// <summary>
     /// シーン離脱とゲーム終了に共通の確認画面を保持します。
     /// </summary>
-    public sealed class MenuConfirmationView
+    [DisallowMultipleComponent]
+    public sealed class MenuConfirmationView : MonoBehaviour
     {
-        private readonly RectTransform _root;
+        private RectTransform _root;
 
-        private readonly TMP_Text _message;
+        private TMP_Text _message;
 
         private Action _confirmed;
 
-        private readonly Button _cancel;
+        private Button _cancel;
 
         public bool IsOpen => _root.gameObject.activeSelf;
 
-        public MenuConfirmationView(Transform parent, TMP_FontAsset font)
+        /// <summary>
+        /// 表示ルートへViewを配置し、既存の定義から部品を構築します。
+        /// </summary>
+        public static MenuConfirmationView Create(Transform parent, TMP_FontAsset font)
+        {
+            var elements = new SettingsUiElements(font);
+            RectTransform root = elements.Panel("MenuConfirmation", parent, new Color(0, 0, 0, 0.8f)).rectTransform;
+            MenuConfirmationView view = root.gameObject.AddComponent<MenuConfirmationView>();
+            view.Initialize(font);
+            return view;
+        }
+
+        /// <summary>
+        /// ルートの表示部品を初期化します。
+        /// </summary>
+        private void Initialize(TMP_FontAsset font)
         {
             var elements = new SettingsUiElements(font);
 
-            _root = elements.Panel("MenuConfirmation", parent, new Color(0, 0, 0, 0.8f)).rectTransform;
+            _root = (RectTransform)transform;
             SettingsUiElements.Stretch(_root);
             RectTransform panel = elements.Panel("Panel", _root, new Color(0.063f, 0.094f, 0.122f)).rectTransform;
 

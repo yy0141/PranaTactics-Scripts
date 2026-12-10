@@ -24,14 +24,14 @@ namespace PranaTactics.UI.Screens
             {
                 if (!SceneManager.GetSceneByName(k_SceneName).isLoaded)
                 {
-                    AsyncOperation operation = SceneManager.LoadSceneAsync(k_SceneName, LoadSceneMode.Additive);
+                    AsyncOperation operation = UiSceneNavigation.LoadAdditive(k_SceneName);
                     while (!operation.isDone)
                     {
                         await Awaitable.NextFrameAsync();
                     }
                     if (this == null && SceneManager.GetSceneByName(k_SceneName).isLoaded)
                     {
-                        SceneManager.UnloadSceneAsync(k_SceneName);
+                        UiSceneNavigation.Unload(k_SceneName);
                     }
                 }
             }
@@ -48,7 +48,7 @@ namespace PranaTactics.UI.Screens
         {
             if (SceneManager.GetSceneByName(k_SceneName).isLoaded)
             {
-                SceneManager.UnloadSceneAsync(k_SceneName);
+                UiSceneNavigation.Unload(k_SceneName);
             }
         }
     }

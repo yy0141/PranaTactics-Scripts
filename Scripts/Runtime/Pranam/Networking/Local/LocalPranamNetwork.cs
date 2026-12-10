@@ -134,13 +134,17 @@ namespace PranaTactics.Pranam.Networking.Local
         /// <param name="sourcePranamSlot">
         /// 発射時の兵装スロットです。不明な場合は-1です。
         /// </param>
+        /// <param name="sourceControl">
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は現在の操作状態を使用します。
+        /// </param>
         public void HitUnit(
             int attackerPlayerId,
             int targetUnitId,
             float damage,
             float hitSlowdownRatio = 0.0f,
             float hitSlowdownDurationSeconds = 0.0f,
-            int sourcePranamSlot = -1)
+            int sourcePranamSlot = -1,
+            int sourceControl = -1)
         {
             if (!TryGetPranamBehavior(
                     out PranamBehavior pranamBehavior))
@@ -156,7 +160,7 @@ namespace PranaTactics.Pranam.Networking.Local
                     damage),
                 hitSlowdownRatio,
                 hitSlowdownDurationSeconds,
-                sourcePranamSlot);
+                sourcePranamSlot, sourceControl);
         }
 
         /// <summary>

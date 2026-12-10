@@ -23,17 +23,20 @@ namespace PranaTactics.Combat
         public int TargetId { get; }
         public CombatFeedbackKind Kind { get; }
         public CombatFeedbackSide Side { get; }
+        public int SourcePranamSlot { get; }
 
         public CombatFeedbackResult(
             int attackerId,
             int targetId,
             CombatFeedbackKind kind,
-            CombatFeedbackSide side)
+            CombatFeedbackSide side,
+            int sourcePranamSlot = -1)
         {
             AttackerId = attackerId;
             TargetId = targetId;
             Kind = kind;
             Side = side;
+            SourcePranamSlot = sourcePranamSlot;
         }
     }
 

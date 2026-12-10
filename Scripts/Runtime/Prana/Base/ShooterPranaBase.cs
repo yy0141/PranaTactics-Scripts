@@ -5,6 +5,7 @@ using UnityEngine.Serialization;
 using PranaTactics.Audio;
 using PranaTactics.Combat;
 using PranaTactics.Match.Phases;
+using PranaTactics.Pranam;
 using PranaTactics.Unit;
 
 namespace PranaTactics.Prana
@@ -76,6 +77,21 @@ namespace PranaTactics.Prana
         /// 発射前に追従し、移動ロックを保持する所有Unitです。
         /// </summary>
         private MicroUnitBehavior _preparationOwner;
+        /// <summary>
+        /// AIの一斉射で共有する、発射位置を維持するための移動制御です。
+        /// </summary>
+        private AiDelayedLaunchGuard _aiLaunchGuard;
+
+        /// <summary>
+        /// 散開が完了しない場合に、弾と所有Unitの発射待ちを終了する時刻です。
+        /// </summary>
+        private float _preparationDeadline;
+
+        private ShooterAttackPresentation _attackPresentation;
+        private PranamContext _attackPresentationContext;
+        private MeshRenderer _formationProjectileRenderer;
+        private bool _wasProjectileRendererHidden;
+
 
         /// <summary>
         /// 最後に追従を反映した所有Unitの位置です。
@@ -114,9 +130,79 @@ namespace PranaTactics.Prana
         /// <summary>
         /// 発射前に弾が破棄された場合も所有Unitのロックを解除します。
         /// </summary>
-        protected virtual void OnDestroy()
+        protected override void OnDestroy()
         {
+            base.OnDestroy();
+            ReleasePreparation();
+        }
+
+        /// <summary>
+        /// 無効化された弾が発射待ちの移動ロックを残さないようにします。
+        /// </summary>
+        private void OnDisable()
+        {
+            ReleasePreparation();
+        }
+
+        /// <summary>
+        /// 発射を待つ弾の移動ロックと生成表示を解除します。
+        /// </summary>
+        private void ReleasePreparation()
+        {
+            ReleaseAiLaunchGuard();
+            ReleaseAttackPresentation();
             _preparationOwner?.ReleaseShooterPreparation(this);
+        }
+
+        /// <summary>
+        /// 発射を待つ弾を一斉射の移動制御から外します。
+        /// </summary>
+        private void ReleaseAiLaunchGuard()
+        {
+            _aiLaunchGuard?.ReleaseProjectile();
+            _aiLaunchGuard = null;
+        }
+
+        /// <summary>
+        /// 散開先をUnitに追従させ、地上の移動で発射時の射線が塞がれないかを先読みします。
+        /// </summary>
+        protected void UpdateLaunchPreparation()
+        {
+            FollowPreparationOwner();
+            if (_aiLaunchGuard?.CanProbe != true || !_hasScatterPosition)
+            {
+                return;
+            }
+
+            float remaining = _isScattered
+                ? AimDuration - _elapsedTime
+                : Mathf.Max(0.0f, ScatterDelay - _elapsedTime) + AimDuration +
+                    Vector3.Distance(transform.position, _scatterPosition) / Mathf.Max(0.01f, ScatterSpeed);
+            if (_aiLaunchGuard.TryPredictDisplacement(remaining, out Vector3 displacement) &&
+                TryGetTargetTransform(Context.TargetPlayerId, out Transform target))
+            {
+                float radius = AiProjectileClearance.GetProbeRadius(GetComponent<Collider>());
+                float riseClearance = this is Arcus arcus ? arcus.LaunchClearanceHeight : 0.0f;
+                _aiLaunchGuard.PreserveLane(_scatterPosition, displacement, target.position, radius, remaining, riseClearance);
+            }
+        }
+
+        /// <summary>
+        /// 一つの生成表示から個別の弾へ切り替え、使用側の腕の準備を解除します。
+        /// </summary>
+        private void ReleaseAttackPresentation()
+        {
+            if (_formationProjectileRenderer != null)
+            {
+                _formationProjectileRenderer.forceRenderingOff = _wasProjectileRendererHidden;
+                _formationProjectileRenderer = null;
+            }
+            if (_attackPresentation != null)
+            {
+                _attackPresentation.Release(_attackPresentationContext);
+                _attackPresentation = null;
+            }
+            _attackPresentationContext = null;
         }
 
         /// <summary>
@@ -415,7 +501,9 @@ namespace PranaTactics.Prana
         {
             get
             {
-                return _scatterDelay;
+                return Context != null && Context.ShooterPalmDivision > 0
+                    ? Mathf.Max(_scatterDelay, ShooterAttackTiming.k_MinimumScatterDelay)
+                    : _scatterDelay;
             }
         }
 
@@ -423,7 +511,7 @@ namespace PranaTactics.Prana
         {
             get
             {
-                return _aimDuration;
+                return Mathf.Max(0.0f, _aimDuration - (ScatterDelay - _scatterDelay));
             }
         }
 
@@ -553,13 +641,13 @@ namespace PranaTactics.Prana
 
         /// <summary>
         /// 指定されたプレイヤーのユニット位置を取得し、
-        /// 必要に応じて水平方向の拡散を適用します。
+        /// 必要に応じて円錐状の拡散を適用します。
         /// </summary>
         /// <param name="playerId">
         /// 対象プレイヤーのIDです。
         /// </param>
         /// <param name="spreadAngle">
-        /// 左右を合わせた拡散角度です。
+        /// 拡散する円錐の全角です。
         /// 10を指定した場合は-5度から+5度の範囲になります。
         /// </param>
         /// <returns>
@@ -601,39 +689,22 @@ namespace PranaTactics.Prana
                 return _targetPosition;
             }
 
-            float targetDistance =
-                direction.magnitude;
-
-            direction.Normalize();
-
-            float randomYaw =
-                Random.Range(
-                    -spreadAngle * 0.5f,
-                    spreadAngle * 0.5f);
-
-            Vector3 spreadDirection =
-                Quaternion.AngleAxis(
-                    randomYaw,
-                    Vector3.up) *
-                direction;
-
             _targetPosition =
                 transform.position +
-                spreadDirection.normalized *
-                targetDistance;
+                ShooterVolleyLayout.ApplyRandomSpread(direction, spreadAngle);
 
             return _targetPosition;
         }
 
         /// <summary>
         /// 指定されたプレイヤーのユニットへ向かう方向を取得し、
-        /// 必要に応じて水平方向の拡散を適用します。
+        /// 必要に応じて円錐状の拡散を適用します。
         /// </summary>
         /// <param name="playerId">
         /// 対象プレイヤーのIDです。
         /// </param>
         /// <param name="spreadAngle">
-        /// 左右を合わせた拡散角度です。
+        /// 拡散する円錐の全角です。
         /// </param>
         /// <returns>
         /// 対象へ向かう正規化済み方向です。
@@ -662,23 +733,7 @@ namespace PranaTactics.Prana
                 return Vector3.zero;
             }
 
-            direction.Normalize();
-
-            if (spreadAngle > 0.0f)
-            {
-                float randomYaw =
-                    Random.Range(
-                        -spreadAngle * 0.5f,
-                        spreadAngle * 0.5f);
-
-                direction =
-                    Quaternion.AngleAxis(
-                        randomYaw,
-                        Vector3.up) *
-                    direction;
-            }
-
-            return direction.normalized;
+            return ShooterVolleyLayout.ApplyRandomSpread(direction, spreadAngle).normalized;
         }
 
         /// <summary>
@@ -688,6 +743,8 @@ namespace PranaTactics.Prana
         protected override void OnInitialized()
         {
             SetTrailVisibility(false);
+            ReleaseAiLaunchGuard();
+            ReleaseAttackPresentation();
             _preparationOwner?.ReleaseShooterPreparation(this);
             _preparationOwner = null;
             base.OnInitialized();
@@ -713,18 +770,58 @@ namespace PranaTactics.Prana
             _processedShieldIds.Clear();
 
             UnitManager unitManager = UnitManager.Instance;
-            if (Context != null && unitManager != null &&
+            if (Definition is not GunnerPranamData &&
+                Context != null && unitManager != null &&
                 unitManager.TryGetUnit(Context.PlayerId, out UnitBehavior owner))
             {
                 _preparationOwner = owner.GetMicroUnitBehavior();
                 if (_preparationOwner != null)
                 {
                     _lastPreparationOwnerPosition = _preparationOwner.transform.position;
-                    _preparationOwner.RegisterShooterPreparation(this);
+                    if (SourceControl != 0 || !_preparationOwner.CanAiFireWhileMoving)
+                    {
+                        _preparationOwner.RegisterShooterPreparation(this);
+                    }
+                    else if (_usesScatter)
+                    {
+                        _aiLaunchGuard = _preparationOwner.RegisterAiDelayedLaunch(Context.SoundGroupId, IsMain);
+                    }
+
+                    RegisterAttackPresentation(owner);
                 }
             }
 
             OnShooterInitialized();
+            float scatterDistance = _hasScatterPosition ? Vector3.Distance(transform.position, _scatterPosition) : 0.0f;
+            float scatterSeconds = scatterDistance / Mathf.Max(0.01f, ScatterSpeed);
+            _preparationDeadline = Time.time + Mathf.Min(k_MaximumLifeTime,
+                ScatterDelay + scatterSeconds + AimDuration + 0.5f);
+            UpdateLaunchPreparation();
+        }
+
+        /// <summary>
+        /// 手の下に作る弾では、発射まで個別メッシュを一時的に隠します。
+        /// </summary>
+        private void RegisterAttackPresentation(UnitBehavior owner)
+        {
+            if (Context.ShooterPalmDivision <= 0 || !_usesScatter || _preparationOwner.Model == null)
+            {
+                return;
+            }
+            if (!_preparationOwner.TryGetComponent(out ShooterAttackPresentation presentation))
+            {
+                presentation = _preparationOwner.gameObject.AddComponent<ShooterAttackPresentation>();
+            }
+            MeshRenderer renderer = GetComponent<MeshRenderer>();
+            float fireTime = ScatterDelay + AimDuration;
+            if (presentation.Register(owner, Context, GetComponent<MeshFilter>(), renderer, fireTime))
+            {
+                _attackPresentation = presentation;
+                _attackPresentationContext = Context;
+                _formationProjectileRenderer = renderer;
+                _wasProjectileRendererHidden = renderer.forceRenderingOff;
+                renderer.forceRenderingOff = true;
+            }
         }
 
         /// <summary>
@@ -763,7 +860,12 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            FollowPreparationOwner();
+            if (CheckPreparationTimeout() || IsPalmLaunchPending())
+            {
+                return;
+            }
+
+            UpdateLaunchPreparation();
 
             _elapsedTime +=
                 Time.deltaTime;
@@ -779,15 +881,37 @@ namespace PranaTactics.Prana
         }
 
         /// <summary>
+        /// 発射予定時刻に余裕を加えても準備が終わらない場合は、その弾を破棄します。
+        /// </summary>
+        protected bool CheckPreparationTimeout()
+        {
+            if (_hasPlayedFireSound || Time.time < _preparationDeadline)
+            {
+                return false;
+            }
+
+            DestroyLocally();
+            return true;
+        }
+
+        /// <summary>
         /// 現在のプラーナを対象ユニットへ脅威として通知します。
         /// </summary>
         /// <param name="isTracking">
         /// 対象を継続追跡する場合は<c>true</c>です。
         /// </param>
+        /// <param name="descentOrigin">
+        /// 落下の開始位置です。下降中は現在の弾の位置を指定します。
+        /// </param>
+        /// <param name="descentDelay">
+        /// 落下開始位置に到達するまでの秒数です。
+        /// </param>
         protected void SendThreat(
-            bool isTracking)
+            bool isTracking,
+            Vector3? descentOrigin = null,
+            float descentDelay = 0.0f)
         {
-            if (Context == null)
+            if (HasPendingPalmLaunch || Context == null)
             {
                 return;
             }
@@ -814,36 +938,29 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            Vector3 targetPosition =
-                targetMicroUnit.transform.position;
-
-            Vector3 toTarget =
-                targetPosition -
-                transform.position;
-
-            if (toTarget.sqrMagnitude <
-                k_MinimumTargetSqrDistance)
+            Vector3 position = descentOrigin ?? transform.position;
+            float speed = Mathf.Max(0.0f, Context.Speed);
+            if (descentOrigin.HasValue)
             {
-                return;
+                if (speed <= 0.0f || descentDelay > _notifyLeadTime)
+                {
+                    return;
+                }
+            }
+            else
+            {
+                Vector3 toTarget = targetMicroUnit.transform.position - position;
+                float notifyDistance = Mathf.Max(_notifyDistance, speed * _notifyLeadTime);
+                if (toTarget.sqrMagnitude < k_MinimumTargetSqrDistance ||
+                    toTarget.sqrMagnitude > notifyDistance * notifyDistance)
+                {
+                    return;
+                }
             }
 
-            float notifyDistance =
-                Mathf.Max(
-                    _notifyDistance,
-                    Mathf.Max(
-                        0.0f,
-                        Context.Speed) *
-                    _notifyLeadTime);
-
-            if (toTarget.sqrMagnitude >
-                notifyDistance *
-                notifyDistance)
-            {
-                return;
-            }
-
-            Vector3 projectileDirection =
-                GetProjectileDirection();
+            Vector3 projectileDirection = descentOrigin.HasValue
+                ? Vector3.down
+                : GetProjectileDirection();
 
             if (projectileDirection.sqrMagnitude <
                 k_MinimumDirectionSqrMagnitude)
@@ -854,6 +971,7 @@ namespace PranaTactics.Prana
             ThreatData threatData =
                 new()
                 {
+                    Projectile = gameObject,
                     AttackerPlayerId =
                         Context.PlayerId,
 
@@ -864,7 +982,7 @@ namespace PranaTactics.Prana
                         Context.IsMain,
 
                     Position =
-                        transform.position,
+                        position,
 
                     Direction =
                         projectileDirection.normalized,
@@ -875,15 +993,19 @@ namespace PranaTactics.Prana
                             Context.Attack),
 
                     Speed =
-                        Mathf.Max(
-                            0.0f,
-                            Context.Speed),
+                        speed,
 
                     IsHoming =
                         _isHoming,
 
                     IsTracking =
-                        isTracking
+                        isTracking,
+
+                    OverheadProjectile =
+                        descentOrigin.HasValue ? gameObject : null,
+
+                    DescentDelay =
+                        descentDelay
                 };
 
             targetUnit.NotifyThreat(
@@ -914,31 +1036,24 @@ namespace PranaTactics.Prana
                 return false;
             }
 
-            Vector3 generatePosition =
-                Context.GeneratePosition;
+            ScatterPosition = ResolveScatterPosition(transform.position, Context.GeneratePosition, Context.ShooterPalmDivision);
+            return true;
+        }
 
-            Vector3 initialOffset =
-                transform.position -
-                generatePosition;
-
-            if (initialOffset.sqrMagnitude <
-                k_MinimumDirectionSqrMagnitude)
+        /// <summary>
+        /// 生成位置から実際の射出位置を算出します。
+        /// </summary>
+        internal static Vector3 ResolveScatterPosition(Vector3 position, Vector3 center, int palmDivision)
+        {
+            Vector3 offset = position - center;
+            if (palmDivision > 0)
             {
-                ScatterPosition =
-                    generatePosition;
-
-                return true;
+                return position;
             }
 
-            Vector3 scatterOffset =
-                initialOffset *
-                k_ScatterOffsetMultiplier;
-
-            ScatterPosition =
-                transform.position +
-                scatterOffset;
-
-            return true;
+            return offset.sqrMagnitude < k_MinimumDirectionSqrMagnitude
+                ? center
+                : position + offset * k_ScatterOffsetMultiplier;
         }
 
         /// <summary>
@@ -966,7 +1081,7 @@ namespace PranaTactics.Prana
             if (!_isScattered)
             {
                 if (_elapsedTime <
-                    _scatterDelay)
+                    ScatterDelay)
                 {
                     return;
                 }
@@ -983,7 +1098,7 @@ namespace PranaTactics.Prana
             }
 
             if (_elapsedTime <
-                _aimDuration)
+                AimDuration)
             {
                 return;
             }
@@ -1040,15 +1155,18 @@ namespace PranaTactics.Prana
             }
 
             FollowPreparationOwner();
-            if (!TryPrepareLaunch())
+            ReleaseAiLaunchGuard();
+            if (!TryPrepareLaunch() || !HasClearAiLaunch())
             {
                 _preparationOwner?.ReleaseShooterPreparation(this);
                 DestroyLocally();
                 return false;
             }
             _preparationOwner?.ReleaseShooterPreparation(this);
+            ReleaseAttackPresentation();
 
-            if (PranamBehavior != null && Context != null &&
+            if (Definition is not GunnerPranamData &&
+                PranamBehavior != null && Context != null &&
                 PranamBehavior.TryClaimGroupedSound(Context.SoundGroupId, PranamSoundEvent.Fire))
             {
                 RequestPranaSound(PranamSoundEvent.Fire, transform.position);
@@ -1057,6 +1175,21 @@ namespace PranaTactics.Prana
             _hasPlayedFireSound = true;
             SetTrailVisibility(true);
             return true;
+        }
+
+        /// <summary>
+        /// 散開中の移動と拡散角を反映した、実際の射出方向を再検査します。
+        /// </summary>
+        private bool HasClearAiLaunch()
+        {
+            if (SourceControl != 0 || this is Arcus)
+            {
+                return true;
+            }
+
+            return AiProjectileClearance.HasClearPath(transform.position, Direction,
+                Vector3.Distance(transform.position, TargetPosition),
+                AiProjectileClearance.GetProbeRadius(GetComponent<Collider>()));
         }
 
         /// <summary>
@@ -1589,6 +1722,9 @@ namespace PranaTactics.Prana
         /// <summary>
         /// 爆発設定を持つ弾の着弾を球状爆風と演出へ変換します。
         /// </summary>
+        /// <remarks>
+        /// 爆発音は通常の着弾音やUnit接触音と分離し、シールドへの着弾でも一度再生します。
+        /// </remarks>
         private bool TryExplodeOnImpact(Collider hitCollider)
         {
             if (Context.Explosion == null || !Context.Explosion.Enabled)
@@ -1617,8 +1753,8 @@ namespace PranaTactics.Prana
             Collider impactCollider = shield != null ? shield.GetComponentInChildren<Collider>() : hitCollider;
             Vector3 origin = GetExplosionOrigin(impactCollider, direction, shield != null);
             _isFinished = true;
-            RequestHitSound(impactCollider);
-            ShooterExplosionVfx.Play(origin, Context.Explosion);
+            RequestPranaSound(PranamSoundEvent.Explosion, origin);
+            ShooterExplosionVfx.Play(origin, Context.Explosion, PranamBehavior?.PranaWorldRoot);
             var resolver = new ShooterExplosionResolver(
                 Context, ApplyExplosionHit, IsOwnerOrAllyPlayer, _shieldFaceDotThreshold);
             resolver.Explode(origin, direction, shield == null ? hitCollider : null, shield);
@@ -1900,6 +2036,7 @@ namespace PranaTactics.Prana
             }
 
             _isFinished = true;
+            ReleasePreparation();
 
             Destroy(
                 gameObject);

@@ -1,6 +1,7 @@
 using UnityEngine;
 
 using PranaTactics.Audio;
+using PranaTactics.Prana;
 using PranaTactics.Pranam.Networking;
 using PranaTactics.Pranam.Targeting;
 using PranaTactics.Unit;
@@ -171,17 +172,18 @@ namespace PranaTactics.Pranam
         /// IdはPranamBehavior.CreatePranaObjectで
         /// 生成オブジェクト固有のIDに設定されます。
         /// </remarks>
-        protected void CreateAttackObject(
+        protected bool TryCreateAttackObject(
             int playerId,
-            Vector3 instantiatePosition,
-            int targetPlayerId)
+            ref Vector3 instantiatePosition,
+            int targetPlayerId,
+            float palmShotInterval = 0.0f)
         {
             if (!_isInitialized ||
                 _pranamBehavior == null ||
                 _pranamData == null ||
                 _unitBehavior == null)
             {
-                return;
+                return false;
             }
 
             MicroUnitBehavior microUnitBehavior =
@@ -195,7 +197,20 @@ namespace PranaTactics.Pranam
                     "プラーナを生成できません。",
                     _unitBehavior);
 
-                return;
+                return false;
+            }
+
+            Vector3 target = PalmShotPresentation.ResolveTarget(microUnitBehavior.transform, targetPlayerId);
+            bool usesPalmShot = PalmShotPresentation.TryGetOrigin(_unitBehavior, _isMain, target, out Vector3 palmOrigin);
+            if (usesPalmShot)
+            {
+                instantiatePosition = palmOrigin;
+            }
+
+            if (AiProjectileClearance.IsAiOwner(playerId) &&
+                !AiProjectileClearance.CanLaunch(_pranamData, instantiatePosition, instantiatePosition, target))
+            {
+                return false;
             }
 
             PranamContext context =
@@ -207,6 +222,8 @@ namespace PranaTactics.Pranam
                     PranamNumber = _number,
 
                     TargetPlayerId = targetPlayerId,
+                    UsesPalmShot = usesPalmShot,
+                    PalmShotInterval = palmShotInterval,
 
                     GeneratePosition =
                         microUnitBehavior.transform.position,
@@ -219,6 +236,26 @@ namespace PranaTactics.Pranam
                 instantiatePosition,
                 Quaternion.identity,
                 context);
+            return true;
+        }
+
+        /// <summary>
+        /// AIは射線を確保できる最寄りの対象を選び、プレイヤーは通常の選択を使用します。
+        /// </summary>
+        protected UnitBehavior GetGunnerTarget(Vector3 fallbackOrigin)
+        {
+            if (!AiProjectileClearance.IsAiOwner(_playerId))
+            {
+                return GetAttackTarget();
+            }
+
+            return GetAttackTarget(target =>
+            {
+                Vector3 aim = target.MicroUnitBehavior.transform.position;
+                Vector3 origin = PalmShotPresentation.TryGetOrigin(_unitBehavior, IsMain, aim, out Vector3 palm)
+                    ? palm : fallbackOrigin;
+                return AiProjectileClearance.CanLaunch(_pranamData, origin, origin, aim);
+            });
         }
 
         /// <summary>
@@ -246,7 +283,7 @@ namespace PranaTactics.Pranam
         /// <param name="isFirstShot">
         /// 連続射撃の1発目の場合は<c>true</c>です。
         /// </param>
-        protected void CreateAutomaticAttackObject(
+        protected bool TryCreateAutomaticAttackObject(
             int playerId,
             Vector3 instantiatePosition,
             int targetPlayerId,
@@ -259,20 +296,20 @@ namespace PranaTactics.Pranam
                 _pranamBehavior == null ||
                 _pranamData == null)
             {
-                return;
+                return false;
             }
 
-            CreateAttackObject(
-                playerId,
-                instantiatePosition,
-                targetPlayerId);
+            if (!TryCreateAttackObject(playerId, ref instantiatePosition, targetPlayerId, fireInterval))
+            {
+                return false;
+            }
 
-            _pranamBehavior.RequestPranamSound(
-                _pranamData,
+            RequestFireSound(
                 isFirstShot
                     ? PranamSoundEvent.Fire
                     : PranamSoundEvent.Rapid_Fire,
-                instantiatePosition);
+                instantiatePosition,
+                Vector3.forward);
 
             _pranamBehavior.ConsumeCosts(
                 playerId,
@@ -294,6 +331,16 @@ namespace PranaTactics.Pranam
                 sanitizedFireInterval);
 
             _time = 0.0f;
+            return true;
+        }
+
+        /// <summary>
+        /// 弾が手のひらから離れる時刻に発射音を再生します。
+        /// </summary>
+        protected void RequestFireSound(PranamSoundEvent sound, Vector3 position, Vector3 forward)
+        {
+            PalmShotPresentation.RequestFireSound(_pranamBehavior, _unitBehavior.MicroUnitBehavior,
+                _isMain, _pranamData, sound, position, forward);
         }
     }
 }

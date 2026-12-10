@@ -26,6 +26,12 @@ namespace PranaTactics.Pranam
         public string DefinitionId;
 
         /// <summary>
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は情報なしです。
+        /// </summary>
+        [JsonProperty("SourceControl")]
+        public int SourceControl = -1;
+
+        /// <summary>
         /// 通信用の生成情報から、この弾だけが所有する実行状態を複製します。
         /// </summary>
         /// <remarks>
@@ -49,6 +55,30 @@ namespace PranaTactics.Pranam
         /// </summary>
         [JsonProperty("MeleeRange")]
         public float MeleeRange;
+
+        /// <summary>
+        /// 踏み込み前の対象までの距離です。近距離と鞭の選択を全クライアントで固定します。
+        /// </summary>
+        [JsonProperty("MeleeStartDistance")]
+        public float MeleeStartDistance;
+
+        /// <summary>
+        /// 発動時の1マスに相当するワールド距離です。
+        /// </summary>
+        [JsonProperty("MeleeCellSpacing")]
+        public float MeleeCellSpacing;
+
+        /// <summary>
+        /// 身体の踏み込みに合わせた、斬撃の根元のオフセットです。
+        /// </summary>
+        [JsonProperty("MeleeLungeDistance")]
+        public float MeleeLungeDistance;
+
+        /// <summary>
+        /// 斬撃と命中判定を共通で進行させる秒数です。
+        /// </summary>
+        [JsonProperty("MeleeDuration")]
+        public float MeleeDuration;
 
         /// <summary>
         /// 攻撃用兵装の設定から命中時の減速情報を固定します。
@@ -81,6 +111,24 @@ namespace PranaTactics.Pranam
         /// </summary>
         [JsonProperty("SoundGroupId")]
         public string SoundGroupId;
+
+        /// <summary>
+        /// 手元で生成するShooter弾の一辺あたりの分割数です。
+        /// </summary>
+        [JsonProperty("ShooterPalmDivision")]
+        public int ShooterPalmDivision;
+
+        /// <summary>
+        /// 胸の前の手のひらから発射する弾かどうかです。
+        /// </summary>
+        [JsonProperty("UsesPalmShot")]
+        public bool UsesPalmShot;
+
+        /// <summary>
+        /// 自動射撃で構えを維持するための発射間隔です。
+        /// </summary>
+        [JsonProperty("PalmShotInterval")]
+        public float PalmShotInterval;
 
         /// <summary>
         /// プラーナを生成したプレイヤーのIDです。
@@ -130,6 +178,13 @@ namespace PranaTactics.Pranam
         [SerializeField]
         [JsonProperty("Defense")]
         private float _defense;
+
+        /// <summary>
+        /// 狙撃弾の生成時の耐久力です。未指定の生成情報では攻撃力を初期値に使います。
+        /// </summary>
+        [SerializeField]
+        [JsonProperty("BulletDurability")]
+        public float BulletDurability = -1.0f;
 
         /// <summary>
         /// プラーナの移動速度です。

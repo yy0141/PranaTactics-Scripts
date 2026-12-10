@@ -8,7 +8,7 @@ using PranaTactics.Match.Results;
 namespace PranaTactics.UI.Screens
 {
     /// <summary>
-    /// 全Unitを最大貢献者として獲得した撃破数の降順で表示し、チーム色を反映します。
+    /// 全Unitを撃破数、与ダメージ、被ダメージで順位付けして操作側の内訳を表示します。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class ResultUnitRankingView : MonoBehaviour
@@ -18,23 +18,34 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         [SerializeField]
         private UnitRow[] _rows;
-        /// <summary>
-        /// 全Unitを含む結果です。
-        /// </summary>
-        private MatchResultSnapshot _result;
-        /// <summary>
-        /// 一覧の先頭位置です。
-        /// </summary>
-        private int _offset;
+        private ResultUnitRankingPresenter _presenter;
 
-        public string RangeLabel => _result == null || _result.Units.Count == 0 ? "—" : $"{_offset + 1:00}–{Mathf.Min(_offset + _rows.Length, _result.Units.Count):00} / {_result.Units.Count:00} UNITS";
+        /// <summary>
+        /// 括弧付きの数値に合わせた文字サイズ設定を適用済みかどうかです。
+        /// </summary>
+        private bool _hasConfiguredStats;
+
+        public string RangeLabel => _presenter?.RangeLabel ?? "—";
 
         /// <summary>
         /// 更新時も閲覧中の一覧位置を保持します。
         /// </summary>
         public void Bind(MatchResultSnapshot result)
         {
-            _result = result;
+            if (!_hasConfiguredStats)
+            {
+                foreach (UnitRow row in _rows)
+                {
+                    ConfigureStatText(row.Kills);
+                    ConfigureStatText(row.Dealt);
+                    ConfigureStatText(row.Received);
+                }
+
+                _hasConfiguredStats = true;
+            }
+
+            _presenter ??= new ResultUnitRankingPresenter(_rows.Length);
+            _presenter.Bind(result);
             RefreshRows();
         }
 
@@ -43,8 +54,8 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         public void StepRows(int direction)
         {
-            int lastPage = _result == null ? 0 : Mathf.Max(0, (_result.Units.Count - 1) / _rows.Length);
-            _offset = Mathf.Clamp(_offset / _rows.Length + direction, 0, lastPage) * _rows.Length;
+            _presenter ??= new ResultUnitRankingPresenter(_rows.Length);
+            _presenter.StepRows(direction);
             RefreshRows();
         }
 
@@ -53,36 +64,41 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void RefreshRows()
         {
+            _presenter ??= new ResultUnitRankingPresenter(_rows.Length);
             for (int index = 0; index < _rows.Length; index++)
             {
                 UnitRow row = _rows[index];
-                int position = _offset + index;
-                bool exists = _result != null && position < _result.Units.Count;
+                bool exists = _presenter.TryGetRow(index, out UnitResult unit, out int rank);
                 row.Root.SetActive(exists);
                 if (!exists)
                 {
                     continue;
                 }
-                UnitResult unit = _result.Units[position];
-                int rank = position + 1;
-                while (rank > 1 && _result.Units[rank - 2].Kills == unit.Kills)
-                {
-                    rank--;
-                }
                 Color tint = ResultTeamStyle.GetColor(unit.TeamId);
-                row.Background.color = ResultTeamStyle.GetRowColor(unit.TeamId, unit.PlayerId == _result.LocalPlayerId);
+                row.Background.color = ResultTeamStyle.GetRowColor(unit.TeamId, unit.PlayerId == _presenter.LocalPlayerId);
                 row.Accent.color = tint;
                 row.Team.color = tint;
                 row.Rank.text = $"{rank:00}";
                 row.Team.text = ResultTeamStyle.GetName(unit.TeamId);
                 row.Name.text = unit.Name;
                 row.Role.text = unit.Role;
-                row.Kills.text = unit.Kills.ToString();
-                row.Dealt.text = unit.DamageDealt.ToString("0");
-                row.Received.text = unit.DamageReceived.ToString("0");
+                row.Kills.text = ResultUnitRankingPresenter.FormatStat(unit.Kills, unit.PlayerKills, unit.HasPlayerBreakdown);
+                row.Dealt.text = ResultUnitRankingPresenter.FormatStat(unit.DamageDealt, unit.PlayerDamageDealt, unit.HasPlayerBreakdown);
+                row.Received.text = ResultUnitRankingPresenter.FormatStat(unit.DamageReceived, unit.PlayerDamageReceived, unit.HasPlayerBreakdown);
                 row.Alive.text = unit.IsAlive ? "○" : "×";
                 row.Alive.color = unit.IsAlive ? tint : new Color(0.49f, 0.56f, 0.59f);
             }
+        }
+
+        /// <summary>
+        /// 括弧内の内訳も既存の戦績列に収まるよう文字サイズを自動調整します。
+        /// </summary>
+        private static void ConfigureStatText(TMP_Text text)
+        {
+            text.fontSizeMax = text.fontSize;
+            text.fontSizeMin = Mathf.Min(12.0f, text.fontSize);
+            text.enableAutoSizing = true;
+            text.textWrappingMode = TextWrappingModes.NoWrap;
         }
 
         /// <summary>

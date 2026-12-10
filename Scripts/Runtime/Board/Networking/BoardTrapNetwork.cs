@@ -3,7 +3,6 @@ using Photon.Pun;
 using UnityEngine;
 
 using PranaTactics.Networking;
-using PranaTactics.Networking.EOS;
 using PranaTactics.Unit;
 
 namespace PranaTactics.Board.Networking
@@ -23,7 +22,7 @@ namespace PranaTactics.Board.Networking
         /// <summary>
         /// 現在購読しているEOSサービスです。
         /// </summary>
-        private EosOnlineService _eos;
+        private IPeerMessageTransport _eos;
 
         public bool HasAuthority => NetworkServiceLocator.Online == null ||
             !NetworkServiceLocator.Online.IsInRoom || NetworkServiceLocator.Online.IsHost;
@@ -63,7 +62,7 @@ namespace PranaTactics.Board.Networking
         /// </summary>
         private void BindService()
         {
-            EosOnlineService service = NetworkServiceLocator.Online as EosOnlineService;
+            IPeerMessageTransport service = NetworkServiceLocator.Online as IPeerMessageTransport;
             if (_eos == service)
             {
                 return;

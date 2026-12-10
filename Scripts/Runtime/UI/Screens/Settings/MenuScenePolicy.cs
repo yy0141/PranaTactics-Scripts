@@ -31,7 +31,7 @@ namespace PranaTactics.UI.Screens
         {
             return CanLeaveGame(scene, isSoloPlay) &&
                 (scene == "SettingScene" || scene == "TutorialScene" ||
-                scene == "Solo_CharacterSelectScene" || scene == "Solo_InGameScene" ||
+                scene == "Solo_CharacterSelectScene" || scene == "Solo_InGameScene" || scene == "SoloFormationScene" ||
                 (scene == "InGameScene" && isSoloPlay));
         }
     }

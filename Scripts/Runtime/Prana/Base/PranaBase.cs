@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 using PranaTactics.Audio;
+using PranaTactics.Board;
 using PranaTactics.Combat;
 using PranaTactics.Pranam;
 using PranaTactics.Unit;
@@ -23,6 +24,20 @@ namespace PranaTactics.Prana
     /// </remarks>
     public abstract class PranaBase : MonoBehaviour
     {
+        private float _palmLaunchAt;
+        private Renderer[] _palmRenderers;
+        private bool[] _palmHidden;
+        private Collider _palmCollider;
+        private bool _palmColliderWasEnabled;
+        private Transform _palmOwner;
+        private Vector3 _palmOwnerPosition;
+        /// <summary>
+        /// 手元で発射を待つAIの弾に割り当てた移動制御です。
+        /// </summary>
+        private AiDelayedLaunchGuard _palmLaunchGuard;
+
+        protected bool HasPendingPalmLaunch => _palmRenderers != null;
+
         /// <summary>
         /// このPranaの固定性能を定義する兵装データです。
         /// </summary>
@@ -41,7 +56,8 @@ namespace PranaTactics.Prana
         /// Prefabの設定から発射時の性能を確定し、送信可能な生成情報を返します。
         /// </summary>
         /// <remarks>
-        /// 受信側はこの処理を実行せず、送信側で確定した性能を使用します。
+        /// 通常生成と罠への即時防御で、所有Unitの倍率を生成時に確定します。
+        /// 通信で受信した生成情報は確定済みの性能を使用します。
         /// </remarks>
         /// <param name="generation">
         /// 固定設定の識別子と発射ごとの所有者、対象および位置です。
@@ -86,7 +102,31 @@ namespace PranaTactics.Prana
                 return false;
             }
 
-            snapshot = PranaSpawnSettings.CreateSnapshot(data, generation, attackDivisionCount);
+            float cellSpacing = 1.0f;
+            if (data is AttackerPranamData)
+            {
+                BoardManager board = BoardManager.Instance;
+                if (board == null)
+                {
+                    Debug.LogError("近接射程の計算に必要なボードがありません。", this);
+                    return false;
+                }
+
+                cellSpacing = board.CellsToDistance(1.0f);
+            }
+
+            UnitManager units = UnitManager.Instance;
+            float weaponPowerMultiplier = units != null && units.TryGetUnit(generation.PlayerId, out UnitBehavior owner)
+                ? owner.GetUnitStatus()?.WeaponPowerMultiplier ?? 1.0f
+                : 1.0f;
+            snapshot = PranaSpawnSettings.CreateSnapshot(
+                data,
+                generation,
+                attackDivisionCount,
+                cellSpacing,
+                weaponPowerMultiplier);
+            snapshot.SourceControl = generation.SourceControl >= 0 ? generation.SourceControl :
+                units == null ? -1 : units.IsAIControlledUnit(generation.PlayerId) ? 0 : 1;
             return true;
         }
 
@@ -185,6 +225,8 @@ namespace PranaTactics.Prana
             }
         }
 
+        public int SourceControl => Context != null ? Context.SourceControl : -1;
+
         public int PranaId
         {
             get
@@ -219,6 +261,7 @@ namespace PranaTactics.Prana
             PranamBehavior pranamBehavior,
             PranamContext context)
         {
+            RestorePalmLaunch();
             _isInitialized = false;
             _pranamBehavior = null;
             _runtimeState = null;
@@ -252,6 +295,131 @@ namespace PranaTactics.Prana
             _isInitialized = true;
 
             OnInitialized();
+            PreparePalmLaunch();
+        }
+
+        /// <summary>
+        /// 手を伸ばしてから弾を表示し、短い生成表示の後に飛行と命中判定を開始します。
+        /// </summary>
+        protected bool IsPalmLaunchPending()
+        {
+            if (_palmRenderers == null)
+            {
+                return false;
+            }
+            if (_palmOwner != null)
+            {
+                Vector3 ownerPosition = _palmOwner.position;
+                transform.position += ownerPosition - _palmOwnerPosition;
+                _palmOwnerPosition = ownerPosition;
+            }
+            if (Time.time >= _palmLaunchAt - ShooterAttackTiming.k_PalmGenerationSeconds)
+            {
+                RestorePalmRenderers();
+            }
+            if (Time.time < _palmLaunchAt)
+            {
+                UpdatePalmLaunchProtection();
+                return true;
+            }
+            RestorePalmLaunch();
+            return false;
+        }
+
+        private void RestorePalmRenderers()
+        {
+            for (int i = 0; i < _palmRenderers.Length; i++)
+            {
+                if (_palmRenderers[i] != null)
+                {
+                    _palmRenderers[i].forceRenderingOff = _palmHidden[i];
+                }
+            }
+        }
+
+        private void RestorePalmLaunch()
+        {
+            _palmLaunchGuard?.ReleaseProjectile();
+            _palmLaunchGuard = null;
+            if (_palmRenderers != null)
+            {
+                RestorePalmRenderers();
+            }
+            if (_palmCollider != null)
+            {
+                _palmCollider.enabled = _palmColliderWasEnabled;
+            }
+            _palmRenderers = null;
+            _palmHidden = null;
+            _palmCollider = null;
+            _palmOwner = null;
+        }
+
+        /// <summary>
+        /// 構え中の弾が破棄された場合にも、発射待ちの停止を解除します。
+        /// </summary>
+        protected virtual void OnDestroy()
+        {
+            RestorePalmLaunch();
+        }
+
+        /// <summary>
+        /// 手元からの発射位置が歩行で壁に隠れる場合に射線を維持します。
+        /// </summary>
+        private void UpdatePalmLaunchProtection()
+        {
+            float remaining = _palmLaunchAt - Time.time;
+            if (_palmLaunchGuard == null || !_palmLaunchGuard.TryPredictDisplacement(remaining, out Vector3 displacement))
+            {
+                return;
+            }
+
+            Vector3 target = PalmShotPresentation.ResolveTarget(_palmOwner, Context.TargetPlayerId);
+            _palmLaunchGuard.PreserveLane(transform.position, displacement, target,
+                AiProjectileClearance.GetProbeRadius(_palmCollider), remaining);
+        }
+
+        /// <summary>
+        /// 通信された発射情報から、本人と他のクライアントで手の構えを開始します。
+        /// </summary>
+        private void PreparePalmLaunch()
+        {
+            if (!Context.UsesPalmShot || UnitManager.Instance == null ||
+                !UnitManager.Instance.TryGetUnit(Context.PlayerId, out UnitBehavior owner) || owner.MicroUnitBehavior == null)
+            {
+                return;
+            }
+            MicroUnitBehavior micro = owner.MicroUnitBehavior;
+            if (!micro.TryGetComponent(out PalmShotPresentation presentation))
+            {
+                presentation = micro.gameObject.AddComponent<PalmShotPresentation>();
+            }
+            float wait = presentation.Register(owner, Context);
+            if (wait <= 0.0f)
+            {
+                return;
+            }
+            _palmLaunchAt = Time.time + wait;
+            _palmOwner = micro.transform;
+            _palmOwnerPosition = _palmOwner.position;
+            _palmRenderers = GetComponentsInChildren<Renderer>(true);
+            _palmHidden = new bool[_palmRenderers.Length];
+            for (int i = 0; i < _palmRenderers.Length; i++)
+            {
+                _palmHidden[i] = _palmRenderers[i].forceRenderingOff;
+                _palmRenderers[i].forceRenderingOff = true;
+            }
+            _palmCollider = GetComponent<Collider>();
+            if (_palmCollider != null)
+            {
+                _palmColliderWasEnabled = _palmCollider.enabled;
+                _palmCollider.enabled = false;
+            }
+            if (SourceControl == 0 && Definition is GunnerPranamData)
+            {
+                _palmLaunchGuard = micro.RegisterAiDelayedLaunch(Context.SoundGroupId, IsMain);
+                UpdatePalmLaunchProtection();
+            }
         }
 
         /// <summary>

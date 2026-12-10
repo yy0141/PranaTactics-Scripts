@@ -10,7 +10,7 @@ namespace PranaTactics.AI.Solo
     /// <summary>
     /// BoardManagerの盤面情報を探索中だけキャッシュし、AIへ提供します。
     /// </summary>
-    public sealed class AiBoardAdapter
+    public sealed class AiBoardAdapter : IAiTrapNavigation
     {
         private readonly BoardManager _board;
 
@@ -41,6 +41,11 @@ namespace PranaTactics.AI.Solo
         private readonly Dictionary<Vector2Int, int> _occupiedPlayerIdByCoordinate = new Dictionary<Vector2Int, int>();
 
         private float _cachedCellSpacing = -1f;
+
+        IReadOnlyList<Vector2Int> IAiTrapNavigation.GetTrapNeighbors(Vector2Int coordinate)
+        {
+            return GetNeighbors(coordinate);
+        }
 
         /// <summary>
         /// 現在の盤面を参照する、今回の計画専用のキャッシュを準備します。

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -134,23 +134,18 @@ namespace PranaTactics.UI.Gameplay
                     if (!_settingsOnly)
                     {
                         await WaitForOperationAsync(
-                            SceneManager.LoadSceneAsync(
-                            _sceneName,
-                            LoadSceneMode.Additive));
+                            UiSceneNavigation.LoadAdditive(_sceneName));
 
                         if (this != null)
                         {
                             await WaitForOperationAsync(
-                                SceneManager.LoadSceneAsync(
-                                k_MacroSceneName,
-                                LoadSceneMode.Additive));
+                                UiSceneNavigation.LoadAdditive(k_MacroSceneName));
                         }
                     }
 
                     if (this != null && _initializationError == null)
                     {
                         await SettingsUiBootstrap.EnsureLoadedAsync();
-
 
                     }
                 }
@@ -322,7 +317,7 @@ namespace PranaTactics.UI.Gameplay
             }
 
             Hide(scene);
-            AsyncOperation operation = SceneManager.UnloadSceneAsync(scene);
+            AsyncOperation operation = UiSceneNavigation.Unload(scene);
 
             if (operation != null)
             {

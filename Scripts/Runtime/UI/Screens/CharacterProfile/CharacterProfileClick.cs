@@ -20,6 +20,18 @@ namespace PranaTactics.UI.Screens.CharacterProfile
         [SerializeField]
         private int _thumbnailIndex;
 
+        public bool IsListNavigation => _action == ProfileAction.Previous || _action == ProfileAction.Next;
+
+        /// <summary>
+        /// 複製した表示枠の操作先とページ内インデックスを設定します。
+        /// </summary>
+        public void ConfigureThumbnail(CharacterProfileView view, int index)
+        {
+            _view = view;
+            _action = ProfileAction.SelectThumbnail;
+            _thumbnailIndex = index;
+        }
+
         /// <summary>
         /// 閉じる処理中の操作を拒否します。
         /// </summary>

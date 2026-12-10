@@ -46,8 +46,13 @@ namespace PranaTactics.Pranam
                 return;
             }
 
+            Vector3 generatePosition =
+                CalculateGeneratePosition(
+                    ownerMicroUnit.transform,
+                    out Vector3 forward);
+
             UnitBehavior targetUnit =
-                GetAttackTarget();
+                GetGunnerTarget(generatePosition);
 
             if (!TryGetTargetPlayerId(
                     targetUnit,
@@ -55,11 +60,6 @@ namespace PranaTactics.Pranam
             {
                 return;
             }
-
-            Vector3 generatePosition =
-                CalculateGeneratePosition(
-                    ownerMicroUnit.transform,
-                    out Vector3 forward);
 
             int projectileCount =
                 Mathf.Max(
@@ -77,18 +77,25 @@ namespace PranaTactics.Pranam
                 return;
             }
 
+            int generatedCount = 0;
             for (int projectileIndex = 0;
                 projectileIndex < projectileCount;
                 projectileIndex++)
             {
-                CreateAttackObject(
-                    _playerId,
-                    generatePosition,
-                    targetPlayerId);
+                if (!TryCreateAttackObject(_playerId, ref generatePosition, targetPlayerId))
+                {
+                    break;
+                }
+
+                generatedCount++;
             }
 
-            _pranamBehavior.RequestPranamSound(
-                GunnerData,
+            if (generatedCount == 0)
+            {
+                return;
+            }
+
+            RequestFireSound(
                 PranamSoundEvent.Fire,
                 generatePosition,
                 forward);

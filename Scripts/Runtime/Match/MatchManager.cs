@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using Photon.Pun;
 using UnityEngine;
 
+using PranaTactics.AI.Solo;
 using PranaTactics.GameFlow;
 using PranaTactics.GameFlow.States;
 using PranaTactics.Match.Modes;
@@ -53,6 +54,11 @@ namespace PranaTactics.Match
         private bool _endedByDeparture;
 
         /// <summary>
+        /// 自チーム全滅後の簡易戦闘を二重に適用しないための完了状態です。
+        /// </summary>
+        private bool _hasResolvedSoloBattle;
+
+        /// <summary>
         /// 参加Unitの名前とロールを登録し、同期初期値を設定します。
         /// </summary>
         public void RegisterResultUnit(UnitStatus status)
@@ -63,6 +69,7 @@ namespace PranaTactics.Match
             }
 
             string displayName = status.PlayerId == 0 ? "Player" : $"AI {status.PlayerId}";
+            bool isPlayerControlled = UnitManager.Instance != null && status.PlayerId == UnitManager.Instance.ControlledUnitId;
             IOnlineService online = NetworkServiceLocator.Online;
             if (GameFlowManager.Instance != null && !GameFlowManager.Instance.IsSoloPlay && online != null)
             {
@@ -72,13 +79,28 @@ namespace PranaTactics.Match
                     if (player.PlayerId == status.PlayerId)
                     {
                         displayName = player.DisplayName;
+                        isPlayerControlled = true;
                         break;
                     }
                 }
             }
 
-            UnitBattleRecord record = _resultTracker.Register(status.PlayerId, status.TeamId, displayName, status.CharacterData.Type.ToString());
+            UnitBattleRecord record = _resultTracker.Register(
+                status.PlayerId,
+                status.TeamId,
+                displayName,
+                status.CharacterData.Type.ToString(),
+                status.CharacterData.UnitName);
+            _resultTracker.SetControl(status.PlayerId, isPlayerControlled);
             PublishResultRecord(record);
+        }
+
+        /// <summary>
+        /// 操作変更の履歴を戦績へ反映して同期します。
+        /// </summary>
+        public void RecordResultControl(int unitId, bool isPlayerControlled)
+        {
+            PublishResultRecord(_resultTracker.SetControl(unitId, isPlayerControlled));
         }
 
         /// <summary>
@@ -102,9 +124,14 @@ namespace PranaTactics.Match
         /// <param name="sourcePranamSlot">
         /// 発射時の兵装スロットです。不明な場合は-1です。
         /// </param>
-        public void RecordResultDamage(int targetId, int attackerId, float damage, bool isFatal, bool isMain = false, int sourcePranamSlot = -1)
+        /// <param name="sourceControl">
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は現在の操作状態を使用します。
+        /// </param>
+        public void RecordResultDamage(int targetId, int attackerId, float damage, bool isFatal,
+            bool isMain = false, int sourcePranamSlot = -1,
+            int sourceControl = -1)
         {
-            UnitBattleRecord record = _resultTracker.RecordDamage(targetId, attackerId, damage, isFatal, isMain, sourcePranamSlot);
+            UnitBattleRecord record = _resultTracker.RecordDamage(targetId, attackerId, damage, isFatal, isMain, sourcePranamSlot, sourceControl);
             if (record != null && isFatal)
             {
                 Debug.Log(
@@ -139,7 +166,7 @@ namespace PranaTactics.Match
             IOnlineService online = NetworkServiceLocator.Online;
             if (record == null || GameFlowManager.Instance == null || GameFlowManager.Instance.IsSoloPlay ||
                 online == null || !online.IsInRoom || UnitManager.Instance == null ||
-                (record.PlayerId != online.LocalPlayerId &&
+                (record.PlayerId != online.LocalPlayerId && record.PlayerId != UnitManager.Instance.ControlledUnitId &&
                 !(online.IsHost && UnitManager.Instance.IsAIControlledUnit(record.PlayerId))))
             {
                 return;
@@ -482,9 +509,11 @@ namespace PranaTactics.Match
         /// </summary>
         private void Update()
         {
-            _stateMachine?.UpdateState();
-
             UpdateResultTransition();
+            if (!_isTransitioningToResult)
+            {
+                _stateMachine?.UpdateState();
+            }
         }
 
         /// <summary>
@@ -548,6 +577,7 @@ namespace PranaTactics.Match
         /// </summary>
         private void InitializeTeamData()
         {
+            _hasResolvedSoloBattle = false;
             _eliminatedPlayerIds.Clear();
 #if UNITY_EDITOR || PV_CAPTURE
             if (CaptureScenario != null)
@@ -1162,6 +1192,7 @@ namespace PranaTactics.Match
 
             if (IsSoloPlayerTeamEliminated())
             {
+                ResolveRemainingSoloBattle();
                 TransitionToResultScene();
                 return;
             }
@@ -1188,10 +1219,65 @@ namespace PranaTactics.Match
         private bool IsSoloPlayerTeamEliminated()
         {
             GameFlowManager flow = GameFlowManager.Instance;
-            return flow != null && flow.IsSoloPlay && flow.IsGameplay &&
+            return flow != null && flow.IsSoloPlay && _isInitialSetupComplete &&
                 _playerTeamIdByPlayerId.TryGetValue(0, out int localTeamId) &&
                 _survivorCountByTeamId.TryGetValue(localTeamId, out int survivors) &&
                 survivors == 0;
+        }
+
+        /// <summary>
+        /// 自チーム全滅後の残存AIだけを計算し、HP・生存人数・得点・戦績を一度だけ確定します。
+        /// </summary>
+        /// <remarks>
+        /// 通常の攻撃、撃破演出と物理更新は呼ばず、同じ更新内で計算からリザルトへ進みます。
+        /// 順位とステージクリアは既存の得点ルールを使用します。
+        /// </remarks>
+        private void ResolveRemainingSoloBattle()
+        {
+            if (_hasResolvedSoloBattle || UnitManager.Instance == null)
+            {
+                return;
+            }
+
+            UnitManager manager = UnitManager.Instance;
+            SoloAiDirector director = SoloAiDirector.EnsureExists();
+            IReadOnlyList<SoloBattleCombatant> combatants = SoloBattleSnapshotFactory.Create(
+                manager.GetAllUnitBehaviors(), director.GetDifficultyProfile);
+            SoloBattleResolution resolution = new SoloBattleResolver().Resolve(combatants, _currentTurn);
+            _hasResolvedSoloBattle = true;
+            MatchPhaseManager.Instance?.ChangePhase(MatchPhase.Result);
+            manager.LocalMicroUnitBehavior?.ReleaseControlInput();
+            HUDManager.Instance?.StopTimer();
+
+            foreach (SoloBattleDamage damage in resolution.DamageEvents)
+            {
+                _resultTracker.RecordDamage(damage.TargetId, damage.Attacker.PlayerId, damage.Damage, damage.IsFatal,
+                    damage.Attacker.IsMain, damage.Attacker.PranamSlot, 0);
+                if (damage.IsFatal && manager.TryGetUnit(damage.TargetId, out UnitBehavior target))
+                {
+                    UnitStatus status = target.GetUnitStatus();
+                    UnitBattleRecord credit = _resultTracker.ResolveDefeatCredit(damage.TargetId, status.MaxHealth);
+                    if (credit != null)
+                    {
+                        AddTeamScore(credit.ScoringTeamId);
+                    }
+
+                    RegisterPlayerElimination(status.PlayerId, status.TeamId);
+                }
+            }
+
+            foreach (KeyValuePair<int, float> remaining in resolution.RemainingHealth)
+            {
+                if (manager.TryGetUnit(remaining.Key, out UnitBehavior unit))
+                {
+                    UnitStatus status = unit.GetUnitStatus();
+                    status.SetHealth(remaining.Value);
+                    status.SetDead(remaining.Value <= 0.0f);
+                }
+            }
+
+            Debug.Log($"Solo battle resolved: Units={combatants.Count}, DamageEvents={resolution.DamageEvents.Count}, " +
+                $"AliveTeams={_aliveTeamCount}, Adjudicated={resolution.WasAdjudicated}", this);
         }
 
         /// <summary>

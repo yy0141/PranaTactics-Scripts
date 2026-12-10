@@ -1,8 +1,11 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+using PranaTactics.Controls;
 using PranaTactics.Match.Phases;
+using PranaTactics.Settings;
+using PranaTactics.UI.Screens;
 
 namespace PranaTactics.UI.Gameplay
 {
@@ -72,12 +75,19 @@ namespace PranaTactics.UI.Gameplay
             _savedGroupStates = new();
 
         /// <summary>
-        /// F3によってマクロ中の共通UIを非表示にしているかを示します。
+        /// 設定されたキーによってマクロ中の共通UIを非表示にしているかを示します。
         /// </summary>
         private bool _isMacroHudHidden;
+        private readonly GameplayHudPresenter _presenter = new();
 
-        public bool IsMacroHudHidden => _isMacroHudHidden;
-        public int MacroHudChangeCount { get; private set; }
+#if UNITY_EDITOR || PV_CAPTURE
+        public GameObject CaptureHealthRoot => _health;
+        public GameObject CaptureActionPointsRoot => _actionPoints;
+        public GameObject CaptureWeaponsRoot => _weapons;
+#endif
+
+        public bool IsMacroHudHidden => _presenter.IsHidden;
+        public int MacroHudChangeCount => _presenter.ChangeCount;
 
         /// <summary>
         /// 制限時間と別シーンのマクロ専用UIを除く表示対象を取得します。
@@ -114,21 +124,18 @@ namespace PranaTactics.UI.Gameplay
         }
 
         /// <summary>
-        /// マクロ中のF3入力で表示を切り替え、フェイズ終了時に元の設定へ戻します。
+        /// マクロ中の設定キー入力で表示を切り替え、フェイズ終了時に元の設定へ戻します。
         /// </summary>
         private void Update()
         {
             MatchPhaseManager manager = MatchPhaseManager.Instance;
             bool isMacro = manager != null && manager.CurrentPhase == MatchPhase.Macro;
 
-            if (!isMacro)
-            {
-                SetMacroHudHidden(false);
-            }
-            else if (!PranaTactics.Tutorial.TutorialSession.BlocksInput && Input.GetKeyDown(KeyCode.F3))
-            {
-                SetMacroHudHidden(!_isMacroHudHidden);
-            }
+            bool blocksInput = PranaTactics.Tutorial.TutorialSession.BlocksInput ||
+                SettingsUIManager.Instance?.IsOpen == true;
+            _presenter.Update(isMacro, blocksInput,
+                !blocksInput && isMacro && KeyboardBindingInput.IsPressed(SettingsManager.Current.Controls.MacroHudToggleKey));
+            SetMacroHudHidden(_presenter.IsHidden);
         }
 
         /// <summary>
@@ -163,7 +170,6 @@ namespace PranaTactics.UI.Gameplay
             }
 
             _isMacroHudHidden = isHidden;
-            MacroHudChangeCount++;
 
             if (isHidden)
             {
@@ -198,6 +204,7 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         private void OnDisable()
         {
+            _presenter.Restore();
             SetMacroHudHidden(false);
         }
 

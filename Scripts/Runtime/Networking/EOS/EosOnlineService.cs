@@ -1,3 +1,4 @@
+#if !EOS_DISABLE
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -21,7 +22,7 @@ namespace PranaTactics.Networking.EOS
     [DisallowMultipleComponent]
     public sealed class EosOnlineService :
         MonoBehaviour,
-        IOnlineService,
+        IPeerMessageTransport,
         IGameModeMatchmakingService
     {
         /// <summary>
@@ -1451,3 +1452,4 @@ namespace PranaTactics.Networking.EOS
         }
     }
 }
+#endif

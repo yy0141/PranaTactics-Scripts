@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Photon.Pun;
 using UnityEngine;
 
+using PranaTactics.Board;
 using PranaTactics.Match.Phases;
 using PranaTactics.Pranam.Targeting;
 using PranaTactics.Unit;
@@ -134,6 +135,10 @@ namespace PranaTactics.Pranam
         /// 現在の扇形検出範囲の角度です。
         /// </summary>
         private float _angle = k_DefaultArcAngle;
+
+        internal float AutoEvasionAttackAngle => this is AttackerBase or GunnerBase or ShooterBase or SniperBase
+            ? _angle
+            : 0.0f;
 
         /// <summary>
         /// 球形検出範囲内に存在する敵ユニットです。
@@ -300,7 +305,7 @@ namespace PranaTactics.Pranam
         /// このPranamの所有MicroUnitが，
         /// VisionSensorによって対象を視認しているか判定します。
         /// </summary>
-        public bool CanSeeTarget(
+        public virtual bool CanSeeTarget(
             UnitBehavior targetUnit)
         {
             if (!TryGetVisionSensor(
@@ -433,9 +438,14 @@ namespace PranaTactics.Pranam
         /// <returns>
         /// 現在の攻撃対象です。攻撃可能な対象がない場合は<c>null</c>です。
         /// </returns>
-        protected UnitBehavior GetAttackTarget()
+        protected UnitBehavior GetAttackTarget(System.Predicate<UnitBehavior> canAttack = null)
         {
             RefreshAttackTargets();
+
+            if (canAttack != null)
+            {
+                return NearestAttackTargetSelection.SelectNearest(_attackTargetCandidates, canAttack);
+            }
 
             foreach (UnitBehavior target in _attackTargets)
             {
@@ -459,8 +469,7 @@ namespace PranaTactics.Pranam
         /// 扇形の角度です。
         /// </param>
         /// <param name="diameter">
-        /// 扇形メッシュの大きさです。
-        /// 現在の実装ではワールド半径として扱われます。
+        /// 原点からの射程を表すマス数です。
         /// </param>
         /// <param name="quality">
         /// 360度あたりの分割品質です。
@@ -481,8 +490,14 @@ namespace PranaTactics.Pranam
             _arcAreaAngle =
                 areaAngle;
 
+            BoardManager board = BoardManager.Instance;
+            if (board == null)
+            {
+                throw new System.InvalidOperationException("射程の生成には初期化済みのボードが必要です。");
+            }
+
             _arcDiameter =
-                diameter;
+                board.CellsToDistance(diameter);
 
             _arcQuality =
                 Mathf.Max(
@@ -769,10 +784,22 @@ namespace PranaTactics.Pranam
                     0.0f);
 
             arcTransform.localScale =
-                new Vector3(
-                    _arcDiameter,
-                    k_PranamVisualScale,
-                    _arcDiameter);
+                GetArcLocalScale(arcTransform);
+        }
+
+        /// <summary>
+        /// 親の拡大率を相殺し、射程をワールド距離に保つスケールを計算します。
+        /// </summary>
+        private Vector3 GetArcLocalScale(Transform arcTransform)
+        {
+            Vector3 parentScale = arcTransform.parent != null
+                ? arcTransform.parent.lossyScale
+                : Vector3.one;
+
+            return new Vector3(
+                _arcDiameter / Mathf.Max(0.000001f, Mathf.Abs(parentScale.x)),
+                k_PranamVisualScale / Mathf.Max(0.000001f, Mathf.Abs(parentScale.y)),
+                _arcDiameter / Mathf.Max(0.000001f, Mathf.Abs(parentScale.z)));
         }
 
         /// <summary>
@@ -800,10 +827,7 @@ namespace PranaTactics.Pranam
                     0.0f);
 
             Vector3 expectedScale =
-                new(
-                    _arcDiameter,
-                    k_PranamVisualScale,
-                    _arcDiameter);
+                GetArcLocalScale(arcTransform);
 
             return arcTransform.localPosition.sqrMagnitude <=
                     0.000001f &&
@@ -948,7 +972,7 @@ namespace PranaTactics.Pranam
         /// <returns>
         /// 有効なVisionSensorを取得できた場合は<c>true</c>です。
         /// </returns>
-        private bool TryGetVisionSensor(
+        protected bool TryGetVisionSensor(
             out VisionSensor visionSensor)
         {
             visionSensor = null;

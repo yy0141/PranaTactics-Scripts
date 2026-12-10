@@ -147,6 +147,101 @@ namespace PranaTactics.Unit
             }
         }
 
+        internal bool HasTrackedThreats => _threats.Count > 0;
+
+        /// <summary>
+        /// 現在の位置で命中が予測される有効な攻撃を、操作権限によらず読み取ります。
+        /// </summary>
+        /// <remarks>
+        /// チームの戦闘補助で使用し、防御判断やクラスタ状態を変更しません。
+        /// 破棄済みの弾、古い通知、通過済みの攻撃は含めません。
+        /// </remarks>
+        internal void CollectOperatorImpacts(List<ImpactPrediction> impacts)
+        {
+            if (impacts == null)
+            {
+                throw new ArgumentNullException(nameof(impacts));
+            }
+            impacts.Clear();
+            if (_unitBehavior == null || _unitBehavior.GetUnitStatus() == null ||
+                !_unitBehavior.GetUnitStatus().IsAlive)
+            {
+                return;
+            }
+            foreach (ThreatState state in _threats.Values)
+            {
+                GameObject projectile = state.Data.Projectile;
+                if (projectile is not null && (projectile == null || !projectile.activeInHierarchy))
+                {
+                    continue;
+                }
+                if (TryPredictImpact(state, GetPredictionTargetPosition(), Time.time, out ImpactPrediction impact) &&
+                    impact.Damage > 0.0f)
+                {
+                    impacts.Add(impact);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 上空からの攻撃に対して回避を開始できる最大の予測時間です。
+        /// </summary>
+        private const float k_OverheadEvasionLeadTime = 0.8f;
+
+        /// <summary>
+        /// 攻撃視点で回避できる攻撃のうち、最も早く命中するものを取得します。
+        /// </summary>
+        /// <remarks>
+        /// 真上から落ちる弾は水平方向の入射角を持たないため、攻撃者の方角を問わず回避対象にします。
+        /// </remarks>
+        internal bool TryGetEvasionThreat(Vector3 forward, float attackAngle, float leadTime,
+            out ImpactPrediction threat, out float hitRadius)
+        {
+            threat = default;
+            hitRadius = 0.0f;
+            UnitManager units = UnitManager.Instance;
+            UnitStatus status = _unitBehavior?.GetUnitStatus();
+            if (units == null || status == null || _threats.Count == 0 || attackAngle <= 0.0f)
+            {
+                return false;
+            }
+
+            Vector3 viewPosition = _unitBehavior.transform.position;
+            Vector3 target = GetPredictionTargetPosition();
+            float closestTime = float.PositiveInfinity;
+            int teamId = status.TeamId;
+            bool found = false;
+            foreach (ThreatState state in _threats.Values)
+            {
+                bool isOverhead = state.Data.IsOverhead;
+                float allowedLeadTime = isOverhead ? k_OverheadEvasionLeadTime : leadTime;
+                if (!TryPredictImpact(state, target, Time.time, out ImpactPrediction prediction) ||
+                    prediction.Damage <= 0.0f ||
+                    prediction.TimeToImpact > Mathf.Min(closestTime, allowedLeadTime) ||
+                    !units.TryGetUnit(prediction.AttackerPlayerId, out UnitBehavior attacker) ||
+                    attacker.GetTeamId() == teamId || attacker.GetMicroUnitBehavior() == null)
+                {
+                    continue;
+                }
+
+                Vector3 offset = attacker.GetMicroUnitBehavior().transform.position - viewPosition;
+                offset.y = 0.0f;
+                if (!isOverhead && offset.sqrMagnitude > k_VectorEpsilon &&
+                    Vector3.Angle(forward, offset) > attackAngle * 0.5f)
+                {
+                    continue;
+                }
+
+                found = true;
+                closestTime = prediction.TimeToImpact;
+                threat = prediction;
+                hitRadius = prediction.TravelDirection.y <= _fallingDirectionThreshold
+                    ? _fallingHitRadius : _normalHitRadius;
+            }
+
+            return found;
+        }
+
         public ThreatCluster MostDangerousCluster
         {
             get;
@@ -189,6 +284,11 @@ namespace PranaTactics.Unit
         {
             if (!CanEvaluatePrediction())
             {
+                if (UnitManager.Instance?.HasMicroMovementAuthority == true && HasTrackedThreats)
+                {
+                    RemoveExpiredThreats(Time.time);
+                }
+
                 ClearPredictionResults();
 
                 return;
@@ -449,6 +549,20 @@ namespace PranaTactics.Unit
             ThreatData data =
                 threatState.Data;
 
+            if (data.IsOverhead)
+            {
+                if (data.OverheadProjectile == null || !data.OverheadProjectile.activeInHierarchy)
+                {
+                    return false;
+                }
+
+                if (_unitBehavior != null &&
+                    _unitBehavior.TryGetShieldBody(out Vector3 center, out float radius, out Vector3 halfAxis))
+                {
+                    targetPosition = center + Vector3.up * (radius + Mathf.Abs(halfAxis.y));
+                }
+            }
+
             float elapsedTime =
                 Mathf.Max(
                     0.0f,
@@ -481,13 +595,11 @@ namespace PranaTactics.Unit
                 travelDirection *
                 speed;
 
-            Vector3 estimatedPosition =
-                data.Position +
-                velocity *
-                elapsedTime;
+            float elapsedSinceDescent = elapsedTime - data.DescentDelay;
+            Vector3 estimatedPosition = data.Position + velocity * Mathf.Max(0.0f, elapsedSinceDescent);
 
             bool isFalling =
-                travelDirection.y <=
+                data.IsOverhead || travelDirection.y <=
                 _fallingDirectionThreshold;
 
             bool willHit;
@@ -519,7 +631,8 @@ namespace PranaTactics.Unit
                         out predictedImpactPosition);
             }
 
-            if (!willHit)
+            timeToImpact += Mathf.Max(0.0f, -elapsedSinceDescent);
+            if (!willHit || timeToImpact > _maximumPredictionTime)
             {
                 return false;
             }

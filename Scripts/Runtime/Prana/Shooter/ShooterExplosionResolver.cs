@@ -33,18 +33,25 @@ namespace PranaTactics.Prana
         private readonly float _faceDotThreshold;
 
         /// <summary>
+        /// 罠の爆風に対して所有者を全方向から守るシールドを準備します。
+        /// </summary>
+        private readonly Func<int, IReadOnlyList<ShieldPranaBase>> _prepareTargetShields;
+
+        /// <summary>
         /// 生成コンテキストと命中処理の境界を設定します。
         /// </summary>
         public ShooterExplosionResolver(
             PranamContext context,
             Action<int, float> applyHit,
             Func<int, bool> isAlly,
-            float faceDotThreshold)
+            float faceDotThreshold,
+            Func<int, IReadOnlyList<ShieldPranaBase>> prepareTargetShields = null)
         {
             _context = context ?? throw new ArgumentNullException(nameof(context));
             _applyHit = applyHit ?? throw new ArgumentNullException(nameof(applyHit));
             _isAlly = isAlly ?? throw new ArgumentNullException(nameof(isAlly));
             _faceDotThreshold = faceDotThreshold;
+            _prepareTargetShields = prepareTargetShields;
         }
 
         /// <summary>
@@ -70,6 +77,25 @@ namespace PranaTactics.Prana
             }
 
             List<ShieldImpact> shields = CollectShields(overlaps, impactShield);
+            if (_prepareTargetShields != null)
+            {
+                foreach (int playerId in targets.Keys)
+                {
+                    foreach (ShieldPranaBase shield in _prepareTargetShields(playerId))
+                    {
+                        ShieldImpact registered = shields.Find(impact => impact.Shield == shield);
+                        if (registered == null)
+                        {
+                            registered = new ShieldImpact(shield);
+                            shields.Add(registered);
+                        }
+
+                        registered.ProtectsOwner = true;
+                    }
+                }
+
+                Physics.SyncTransforms();
+            }
             var hits = new List<UnitImpact>();
             foreach (KeyValuePair<int, Collider> target in targets)
             {
@@ -186,6 +212,13 @@ namespace PranaTactics.Prana
             var blockers = new List<ShieldImpact>();
             foreach (ShieldImpact shield in shields)
             {
+                if (shield.ProtectsOwner && shield.Shield.OwnerPlayerId == targetPlayerId)
+                {
+                    shield.Distance = 0.0f;
+                    blockers.Add(shield);
+                    continue;
+                }
+
                 if (!shield.Shield.CanBlockProjectile(direction, _faceDotThreshold))
                 {
                     continue;
@@ -277,6 +310,7 @@ namespace PranaTactics.Prana
             public float Health { get; }
             public float Damage { get; set; }
             public float Distance { get; set; }
+            public bool ProtectsOwner { get; set; }
 
             /// <summary>
             /// ダメージ適用前の耐久値とColliderを保存します。

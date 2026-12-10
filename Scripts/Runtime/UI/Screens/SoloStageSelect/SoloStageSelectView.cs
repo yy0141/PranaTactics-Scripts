@@ -1,25 +1,24 @@
 using System;
-using System.Text;
 using TMPro;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
+using PranaTactics.AI.Solo;
 using PranaTactics.GameFlow;
-using PranaTactics.GameFlow.States;
-using PranaTactics.Match.Solo;
-using PranaTactics.Match.Solo.Stages;
+using PranaTactics.Match.Solo.Formation;
+using PranaTactics.UI.Interaction;
+using PranaTactics.UI.Screens.Formation;
 
 namespace PranaTactics.UI.Screens.SoloStageSelect
 {
     /// <summary>
-    /// シーン配置された一覧、編成紹介と出撃操作を既存UI処理で管理します。
+    /// ステージ選択の参照と表示を保持し、入力をPresenterへ通知します。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class SoloStageSelectView : MonoBehaviour
     {
         [SerializeField]
-        private StageRow[] _rows = Array.Empty<StageRow>();
+        private StageRowView[] _rows = Array.Empty<StageRowView>();
 
         [SerializeField]
         private TMP_Text _title;
@@ -42,60 +41,95 @@ namespace PranaTactics.UI.Screens.SoloStageSelect
         [SerializeField]
         private Image _beginBackground;
 
-        private SoloStageSession _session;
-        private GameFlowManager _gameFlow;
-        private int _page;
-        private int _selectedIndex;
-        private bool _isChanging;
+        /// <summary>
+        /// 難易度を切り替える4つのアイコンです。
+        /// </summary>
+        [SerializeField]
+        private StageDifficultyView[] _categories = Array.Empty<StageDifficultyView>();
 
         /// <summary>
-        /// 既存のUI入力管理とレイキャスト用の基盤を準備します。
+        /// 選択した難易度名と、そのカテゴリのクリア数です。
+        /// </summary>
+        [SerializeField]
+        private TMP_Text _difficultyName;
+
+        [SerializeField]
+        private TMP_Text _categoryProgress;
+
+        private SoloStageSelectPresenter _presenter;
+        private SoloStageNavigationService _navigation;
+        private UiSubscription _formationChanges;
+
+        /// <summary>
+        /// 前回描画時のデバッグ解放状態です。
+        /// </summary>
+        private bool _wasDebugUnlockEnabled;
+
+        /// <summary>
+        /// Inspectorでデバッグ解放を切り替えた場合に表示を更新します。
+        /// </summary>
+        private void Update()
+        {
+            if (_presenter != null && _presenter.IsInitialized &&
+                _navigation.Session.IsDebugUnlockEnabled != _wasDebugUnlockEnabled)
+            {
+                RefreshView();
+            }
+        }
+
+        /// <summary>
+        /// 既存サービスと共通入力を準備します。
         /// </summary>
         private void Awake()
         {
-            _gameFlow = GameFlowManager.Instance;
-            if (UIManager.Instance == null)
-            {
-                new GameObject("UIManager", typeof(UIManager));
-            }
-
-            if (EventSystem.current == null)
-            {
-                new GameObject("Stage Input", typeof(EventSystem));
-            }
-
+            UiInputServices.EnsureInitialized();
+            _navigation = new SoloStageNavigationService(GameFlowManager.Instance);
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
         }
 
         /// <summary>
-        /// 保存された進行を反映し、最初の未クリアステージを表示します。
+        /// 画面を再開した場合は、同じ選択状態で通知を再接続します。
+        /// </summary>
+        private void OnEnable()
+        {
+            _formationChanges?.Connect();
+        }
+
+        /// <summary>
+        /// 無効な画面へデータ更新が通知されないようにします。
+        /// </summary>
+        private void OnDisable()
+        {
+            _formationChanges?.Dispose();
+        }
+
+        /// <summary>
+        /// Inspectorの表示枠とデータ処理を接続して、最初の表示を描画します。
         /// </summary>
         private void Start()
         {
             try
             {
-                if (_gameFlow == null || _rows.Length == 0)
+                _presenter = new SoloStageSelectPresenter(_navigation.Session,
+                    Array.ConvertAll(_categories, category => category.Difficulty), _rows.Length,
+                    () => SoloFormationService.Book.Members, _navigation.Navigate,
+                    () => _navigation.IsAvailable, () => _navigation.IsChanging,
+                    () => SoloFormationNavigation.Open("SoloStageSelectScene"));
+                if (_difficultyName == null || _categoryProgress == null)
                 {
-                    throw new InvalidOperationException("GameFlowManagerまたはステージ行が未設定です。");
+                    throw new InvalidOperationException("難易度の表示先が未設定です。");
                 }
 
-                _session = _gameFlow.SoloStages;
-                for (int index = 0; index < _session.Stages.Count; index++)
-                {
-                    if (!_session.IsCleared(index))
-                    {
-                        _selectedIndex = index;
-                        break;
-                    }
-                }
-
-                _page = _selectedIndex / _rows.Length;
+                _presenter.Initialize();
                 RefreshView();
+                _formationChanges = new UiSubscription(handler => SoloFormationService.Changed += handler,
+                    handler => SoloFormationService.Changed -= handler, RefreshView);
+                _formationChanges.Connect();
             }
             catch (Exception exception)
             {
-                _session = null;
+                _presenter?.MarkUnavailable();
                 _status.text = "ステージ設定を読み込めませんでした。ロビーへ戻って設定を確認してください。";
                 _beginLabel.text = "設定エラー";
                 Debug.LogException(exception, this);
@@ -103,44 +137,18 @@ namespace PranaTactics.UI.Screens.SoloStageSelect
         }
 
         /// <summary>
-        /// 遷移中、設定画面表示中、未解放ステージの出撃を制限します。
+        /// 画面の入力状態を確認し、データに依存する操作条件をPresenterへ委ねます。
         /// </summary>
         public bool CanExecute(StageSelectAction action, int rowIndex)
         {
-            if (_isChanging || !isActiveAndEnabled ||
-                (SettingsUIManager.Instance != null && SettingsUIManager.Instance.IsOpen))
-            {
-                return false;
-            }
-
-            if (action == StageSelectAction.Home)
-            {
-                return _gameFlow != null;
-            }
-
-            if (_session == null)
-            {
-                return false;
-            }
-
-            switch (action)
-            {
-                case StageSelectAction.Select:
-                    return rowIndex >= 0 && rowIndex < _rows.Length &&
-                        _page * _rows.Length + rowIndex < _session.Stages.Count;
-                case StageSelectAction.Begin:
-                    return _session.IsUnlocked(_selectedIndex);
-                case StageSelectAction.PreviousPage:
-                    return _page > 0;
-                case StageSelectAction.NextPage:
-                    return (_page + 1) * _rows.Length < _session.Stages.Count;
-                default:
-                    return false;
-            }
+            return !UiSceneNavigation.IsChanging && isActiveAndEnabled && !SoloFormationNavigation.IsLoading &&
+                UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "SoloStageSelectScene" &&
+                (SettingsUIManager.Instance == null || !SettingsUIManager.Instance.IsOpen) &&
+                _presenter != null && _presenter.CanExecute(action, rowIndex);
         }
 
         /// <summary>
-        /// 既存クリック処理から渡された選択、出撃または画面遷移を実行します。
+        /// 既存クリックからの入力を通知し、選択が変わった場合だけ表示を更新します。
         /// </summary>
         public void Execute(StageSelectAction action, int rowIndex)
         {
@@ -149,119 +157,79 @@ namespace PranaTactics.UI.Screens.SoloStageSelect
                 return;
             }
 
-            switch (action)
-            {
-                case StageSelectAction.Select:
-                    _selectedIndex = _page * _rows.Length + rowIndex;
-                    RefreshView();
-                    break;
-                case StageSelectAction.Begin:
-                    ChangeState(true);
-                    break;
-                case StageSelectAction.Home:
-                    ChangeState(false);
-                    break;
-                case StageSelectAction.PreviousPage:
-                    _page--;
-                    RefreshView();
-                    break;
-                case StageSelectAction.NextPage:
-                    _page++;
-                    RefreshView();
-                    break;
-            }
-        }
-
-        /// <summary>
-        /// 解放状態を再検証して出撃し、失敗時は選択画面で操作を再開します。
-        /// </summary>
-        private void ChangeState(bool shouldBegin)
-        {
-            _isChanging = true;
             try
             {
-                if (shouldBegin)
+                _presenter.Execute(action, rowIndex);
+                if (action != StageSelectAction.Begin && action != StageSelectAction.Home && action != StageSelectAction.Formation)
                 {
-                    _session.Select(_selectedIndex);
-                    _gameFlow.ChangeState(new Solo_CharacterSelectState());
-                }
-                else
-                {
-                    _gameFlow.ClearSoloStageSelection();
-                    _gameFlow.ChangeState(new LobbyState());
+                    RefreshView();
                 }
             }
             catch (Exception exception)
             {
-                _isChanging = false;
                 _status.text = "画面を開けませんでした。設定を確認してください。";
                 Debug.LogException(exception, this);
             }
         }
 
         /// <summary>
-        /// ページ内の固定行と選択中ステージの詳細を更新します。
+        /// 表示データを保存済みの行、詳細、難易度アイコンへ反映します。
         /// </summary>
         private void RefreshView()
         {
-            for (int rowIndex = 0; rowIndex < _rows.Length; rowIndex++)
+            if (_presenter == null || !_presenter.IsInitialized)
             {
-                StageRow row = _rows[rowIndex];
-                int stageIndex = _page * _rows.Length + rowIndex;
-                bool exists = stageIndex < _session.Stages.Count;
-                row.Root.SetActive(exists);
-                if (!exists)
+                return;
+            }
+
+            StagePagePresentation page = _presenter.Present();
+            _wasDebugUnlockEnabled = _navigation.Session.IsDebugUnlockEnabled;
+            for (int index = 0; index < _rows.Length; index++)
+            {
+                StageRowView row = _rows[index];
+                StageRowPresentation state = page.Rows[index];
+                row.Root.SetActive(state.IsVisible);
+                if (!state.IsVisible)
                 {
                     continue;
                 }
 
-                bool unlocked = _session.IsUnlocked(stageIndex);
-                row.Title.text = $"{stageIndex + 1:00}  /  {_session.Stages[stageIndex].DisplayName}";
-                row.Status.text = _session.IsCleared(stageIndex) ? "CLEAR" : unlocked ? "OPEN" : "LOCKED";
-                row.Background.color = unlocked ? new Color(0.075f, 0.12f, 0.15f) : new Color(0.05f, 0.065f, 0.08f);
-                row.Selected.SetActive(stageIndex == _selectedIndex);
+                row.Title.text = state.Title;
+                row.Status.text = state.Status;
+                row.Background.color = state.IsUnlocked ? new Color(0.075f, 0.12f, 0.15f) : new Color(0.05f, 0.065f, 0.08f);
+                row.Selected.SetActive(state.IsSelected);
             }
 
-            SoloStageDefinition stage = _session.Stages[_selectedIndex];
-            bool canBegin = _session.IsUnlocked(_selectedIndex);
-            _title.text = $"{_selectedIndex + 1:00}  /  {stage.DisplayName}";
-            _description.text = stage.Description;
-            _composition.text = DescribeComposition(stage.LoadConfiguration());
-            _pageLabel.text = $"{_page + 1:00} / {(_session.Stages.Count + _rows.Length - 1) / _rows.Length:00}";
-            _beginLabel.text = canBegin ? "出撃する" : "未解放";
-            _beginBackground.color = canBegin ? new Color(0.42f, 0.86f, 0.9f) : new Color(0.25f, 0.3f, 0.33f);
-            _status.text = canBegin
-                ? "勝利でステージクリア。次のステージが解放されます。"
-                : "先行するステージをクリアすると解放されます。";
-        }
-
-        /// <summary>
-        /// 編成JSONのチーム人数を紹介用テキストへ変換します。
-        /// </summary>
-        private static string DescribeComposition(SoloBattleConfiguration configuration)
-        {
-            var description = new StringBuilder();
-            foreach (SoloBattleTeam team in configuration.Teams)
+            for (int index = 0; index < _categories.Length; index++)
             {
-                description.Append(team.TeamId == 0 ? "味方" : $"敵チーム {team.TeamId}");
-                description.Append($"  /  {team.PlayerCount}名\n");
+                StageDifficultyView category = _categories[index];
+                bool selected = index == page.SelectedCategory;
+                bool unlocked = page.CategoryUnlocked[index];
+                MouseOverAlphaChanger hover = category.Background.GetComponent<MouseOverAlphaChanger>();
+                if (hover != null)
+                {
+                    hover.enabled = false;
+                }
+
+                category.Background.color = Color.clear;
+                Color iconColor = category.AccentColor;
+                iconColor.a *= unlocked ? 1.0f : 0.45f;
+                category.Icon.color = iconColor;
+                category.Selected.SetActive(selected);
+                category.Lock.SetActive(!unlocked);
             }
 
-            description.Append("\n敵撃破 +2pt / 最多生存チーム +2pt");
-            return description.ToString();
+            _title.text = page.Title;
+            _description.text = page.Description;
+            _composition.text = page.Composition;
+            _pageLabel.text = page.PageLabel;
+            _beginLabel.text = page.CanBegin ? "出撃する" : "未解放";
+            _beginBackground.color = page.CanBegin ? new Color(0.42f, 0.86f, 0.9f) : new Color(0.25f, 0.3f, 0.33f);
+            _status.text = page.Status;
+            _difficultyName.text = page.Difficulty;
+            _difficultyName.color = _categories[page.SelectedCategory].AccentColor;
+            _categoryProgress.text = page.CategoryProgress;
         }
 
-        /// <summary>
-        /// Inspector上のステージ行に必要な表示参照をまとめます。
-        /// </summary>
-        [Serializable]
-        private sealed class StageRow
-        {
-            public GameObject Root;
-            public TMP_Text Title;
-            public TMP_Text Status;
-            public Image Background;
-            public GameObject Selected;
-        }
     }
 }

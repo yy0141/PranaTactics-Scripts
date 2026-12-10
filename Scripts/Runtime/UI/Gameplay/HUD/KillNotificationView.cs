@@ -1,13 +1,8 @@
 using System;
-using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
-using PranaTactics.Core;
-using PranaTactics.Match;
-using PranaTactics.Match.Results;
-using PranaTactics.Pranam;
 using PranaTactics.Unit;
 
 namespace PranaTactics.UI.Gameplay
@@ -48,10 +43,7 @@ namespace PranaTactics.UI.Gameplay
 
         private readonly Vector3[] _mapCorners = new Vector3[4];
 
-        private readonly HashSet<int> _notifiedPlayers = new();
-        private readonly Dictionary<int, UnitBattleRecord> _records = new();
-        private MatchManager _match;
-        private float _nextRefreshAt;
+        private KillNotificationPresenter _presenter;
 
         /// <summary>
         /// ミニマップの拡大設定に追従し、その左側へ通知を配置します。
@@ -76,6 +68,8 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         private void Awake()
         {
+            _presenter = new KillNotificationPresenter(() => _characters, () => _rows.Length > 0,
+                TryShowNotification, ClearRows);
             foreach (NotificationRow row in _rows)
             {
                 row.Group.alpha = 0.0f;
@@ -94,55 +88,32 @@ namespace PranaTactics.UI.Gameplay
                 row.Group.alpha = Mathf.Clamp01((row.ExpiresAt - Time.unscaledTime) / 0.4f);
             }
 
-            if (Time.unscaledTime < _nextRefreshAt)
-            {
-                return;
-            }
+            _presenter.Refresh(Time.unscaledTime);
+        }
 
-            _nextRefreshAt = Time.unscaledTime + 0.25f;
-            MatchManager match = MatchManager.Instance;
-            if (_match != match)
+        /// <summary>
+        /// 試合が切り替わったときに表示済みの行を消去します。
+        /// </summary>
+        private void ClearRows()
+        {
+            foreach (NotificationRow row in _rows)
             {
-                _match = match;
-                _notifiedPlayers.Clear();
-                _records.Clear();
-                foreach (NotificationRow row in _rows)
-                {
-                    row.ExpiresAt = 0.0f;
-                    row.Group.alpha = 0.0f;
-                }
-            }
-
-            if (match == null)
-            {
-                return;
-            }
-
-            foreach (UnitBattleRecord record in match.GetBattleRecords())
-            {
-                _records[record.PlayerId] = record;
-            }
-
-            foreach (UnitBattleRecord victim in _records.Values)
-            {
-                if (!victim.IsAlive && victim.DefeatedBy >= 0 &&
-                    !_notifiedPlayers.Contains(victim.PlayerId) &&
-                    _records.TryGetValue(victim.DefeatedBy, out UnitBattleRecord attacker))
-                {
-                    _notifiedPlayers.Add(victim.PlayerId);
-                    ShowNotification(attacker, victim);
-                }
+                row.ExpiresAt = 0.0f;
+                row.Group.alpha = 0.0f;
             }
         }
 
         /// <summary>
         /// 最新通知を上へ挿入し、最大行数を超えた古い通知を置き換えます。
         /// </summary>
-        private void ShowNotification(UnitBattleRecord attacker, UnitBattleRecord victim)
+        /// <returns>
+        /// 必要なキャラクター・兵装情報が揃い、通知を表示できた場合は<c>true</c>です。
+        /// </returns>
+        private bool TryShowNotification(KillNotificationPresentation notification)
         {
             if (_rows.Length == 0)
             {
-                return;
+                return false;
             }
 
             NotificationRow row = _rows[_rows.Length - 1];
@@ -160,56 +131,16 @@ namespace PranaTactics.UI.Gameplay
                 rect.anchoredPosition = position;
             }
 
-            UnitParams attackerCharacter = FindCharacter(attacker.Role);
-            UnitParams victimCharacter = FindCharacter(victim.Role);
-            SetIcon(row.AttackerIcon, attackerCharacter != null ? attackerCharacter.GameplaySprite : null);
-            SetIcon(row.VictimIcon, victimCharacter != null ? victimCharacter.GameplaySprite : null);
-            row.AttackerFrame.color = GameplayColorSettings.GetTeamColor(attacker.TeamId);
-            row.VictimFrame.color = GameplayColorSettings.GetTeamColor(victim.TeamId);
+            SetIcon(row.AttackerIcon, notification.AttackerIcon);
+            SetIcon(row.VictimIcon, notification.VictimIcon);
+            row.AttackerFrame.color = GameplayColorSettings.GetTeamColor(notification.AttackerTeam);
+            row.VictimFrame.color = GameplayColorSettings.GetTeamColor(notification.VictimTeam);
 
-            PranamData weapon = FindWeapon(attackerCharacter, victim);
-            SetIcon(row.WeaponIcon, weapon != null ? weapon.Icon : null);
-            row.WeaponName.text = weapon != null ? weapon.DisplayName : "撃破";
+            SetIcon(row.WeaponIcon, notification.WeaponIcon);
+            row.WeaponName.text = notification.WeaponName;
             row.ExpiresAt = Time.unscaledTime + _displaySeconds;
             row.Group.alpha = 1.0f;
-        }
-
-        /// <summary>
-        /// 撃破後にモデルが破棄されても参照可能なキャラクター設定を取得します。
-        /// </summary>
-        private UnitParams FindCharacter(string role)
-        {
-            foreach (UnitParams character in _characters)
-            {
-                if (character != null && character.Type.ToString() == role)
-                {
-                    return character;
-                }
-            }
-
-            return null;
-        }
-
-        /// <summary>
-        /// 現在の選択兵装ではなく、致死攻撃の発射スロットから兵装を取得します。
-        /// </summary>
-        private static PranamData FindWeapon(UnitParams character, UnitBattleRecord victim)
-        {
-            GameDataRepository repository = GameDataRepository.Instance;
-            if (repository == null || character == null || victim.FatalPranamSlot < 0)
-            {
-                return null;
-            }
-
-            List<List<PranamData>> weapons = repository.GetPranams(character.UnitName);
-            int side = victim.FatalPranamIsMain ? 0 : 1;
-            if (weapons == null || side >= weapons.Count || weapons[side] == null ||
-                victim.FatalPranamSlot >= weapons[side].Count)
-            {
-                return null;
-            }
-
-            return weapons[side][victim.FatalPranamSlot];
+            return true;
         }
 
         /// <summary>

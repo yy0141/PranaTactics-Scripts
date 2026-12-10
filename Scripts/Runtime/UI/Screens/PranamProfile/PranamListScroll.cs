@@ -6,7 +6,7 @@ using PranaTactics.UI.Interaction;
 namespace PranaTactics.UI.Screens.PranamProfile
 {
     /// <summary>
-    /// 既存クリック状態機械を使い、兵装一覧の縦スライダーとホイールを処理します。
+    /// 兵装一覧の左ドラッグ、縦スライダーとホイールを処理します。
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class PranamListScroll : RepeatClickBehaviorBase, IClickableCondition
@@ -32,6 +32,18 @@ namespace PranaTactics.UI.Screens.PranamProfile
         private float _grabOffset;
 
         private bool _isDragging;
+
+        /// <summary>
+        /// アイコンと一覧余白から開始する左ドラッグの状態です。
+        /// </summary>
+        private readonly PranamListDragGesture _contentGesture = new();
+
+        /// <summary>
+        /// ドラッグにならなかった場合に選択する押下元の行です。
+        /// </summary>
+        private int _pressedRow = -1;
+
+        private RectTransform _pressedRowRect;
 
         private RectTransform Track => (RectTransform)transform;
 
@@ -59,20 +71,123 @@ namespace PranaTactics.UI.Screens.PranamProfile
         /// </summary>
         private void Update()
         {
-            if (!CanClick())
+            if (_view == null || !_view.CanInteract || !Application.isFocused)
             {
                 _isDragging = false;
+                CancelContentPress();
                 return;
             }
 
+            UpdateContentDrag();
             float wheel = SettingsManager.Current.Controls.ApplyScrollDirection(Input.mouseScrollDelta.y);
 
-            if (!_isDragging && Mathf.Abs(wheel) > 0.001f &&
+            if (!_isDragging && !_contentGesture.IsPressed && CanClick() && Mathf.Abs(wheel) > 0.001f &&
                 (RectTransformUtility.RectangleContainsScreenPoint(_viewport, Input.mousePosition, EventCamera) ||
                  RectTransformUtility.RectangleContainsScreenPoint(Track, Input.mousePosition, EventCamera)))
             {
                 SetOffset(_offset - wheel * _wheelSpeed);
             }
+        }
+
+        /// <summary>
+        /// アイコンの選択を解放まで保留し、同じ押下を一覧ドラッグにも使用します。
+        /// </summary>
+        public void BeginRowPress(int row, RectTransform rowRect)
+        {
+            if (_view == null || !_view.CanInteract || !Application.isFocused || !Input.GetMouseButtonDown(0))
+            {
+                return;
+            }
+
+            if (!_contentGesture.IsPressed && !BeginContentPress())
+            {
+                return;
+            }
+
+            _pressedRow = row;
+            _pressedRowRect = rowRect;
+        }
+
+        /// <summary>
+        /// 一覧内の押下位置を保存します。行のない余白からも開始できます。
+        /// </summary>
+        private bool BeginContentPress()
+        {
+            if (!RectTransformUtility.RectangleContainsScreenPoint(_viewport, Input.mousePosition, EventCamera) ||
+                !RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    _viewport, Input.mousePosition, EventCamera, out Vector2 local))
+            {
+                return false;
+            }
+
+            _contentGesture.Begin(Input.mousePosition.x, Input.mousePosition.y, local.y, _offset);
+            _pressedRow = -1;
+            _pressedRowRect = null;
+            return true;
+        }
+
+        /// <summary>
+        /// 一覧外まで続くドラッグを反映し、動かさず同じ行で解放した場合だけ選択します。
+        /// </summary>
+        private void UpdateContentDrag()
+        {
+            if (Input.GetMouseButtonDown(0) && !_contentGesture.IsPressed && !_isDragging)
+            {
+                BeginContentPress();
+            }
+
+            if (!_contentGesture.IsPressed)
+            {
+                return;
+            }
+
+            bool released = Input.GetMouseButtonUp(0);
+            if ((!Input.GetMouseButton(0) && !released) ||
+                !RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    _viewport, Input.mousePosition, EventCamera, out Vector2 local))
+            {
+                CancelContentPress();
+                return;
+            }
+
+            _contentGesture.Update(Input.mousePosition.x, Input.mousePosition.y, local.y);
+            if (_contentGesture.IsDragging)
+            {
+                SetOffset(_contentGesture.Offset);
+            }
+
+            if (released)
+            {
+                int row = _pressedRow;
+                bool select = !_contentGesture.IsDragging && row >= 0 && _pressedRowRect != null &&
+                    RectTransformUtility.RectangleContainsScreenPoint(_viewport, Input.mousePosition, EventCamera) &&
+                    RectTransformUtility.RectangleContainsScreenPoint(_pressedRowRect, Input.mousePosition, EventCamera);
+                CancelContentPress();
+                if (select)
+                {
+                    _view.SelectRow(row);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 中断した押下から兵装が選択されないよう、行とドラッグ状態を破棄します。
+        /// </summary>
+        private void CancelContentPress()
+        {
+            _contentGesture.Reset();
+            _pressedRow = -1;
+            _pressedRowRect = null;
+        }
+
+        /// <summary>
+        /// 画面を閉じた場合は保留中のクリックとドラッグを取り消します。
+        /// </summary>
+        protected override void OnDisable()
+        {
+            base.OnDisable();
+            _isDragging = false;
+            CancelContentPress();
         }
 
         /// <summary>
@@ -122,6 +237,7 @@ namespace PranaTactics.UI.Screens.PranamProfile
         public void SetContentHeight(float height)
         {
             _isDragging = false;
+            CancelContentPress();
             _content.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, Mathf.Max(height, _viewport.rect.height));
             SetOffset(0.0f);
         }

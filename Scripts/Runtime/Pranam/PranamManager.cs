@@ -18,6 +18,10 @@ namespace PranaTactics.Pranam
     [DisallowMultipleComponent]
     public sealed class PranamManager : MonoBehaviour
     {
+        public bool HasActiveMeleeAttack =>
+            (_mainPranamBehavior != null && _mainPranamBehavior.HasActiveMeleeAttack) ||
+            (_subPranamBehavior != null && _subPranamBehavior.HasActiveMeleeAttack);
+
         /// <summary>
         /// 所有ユニットのMicro Phase動作です。
         /// </summary>
@@ -255,7 +259,7 @@ namespace PranaTactics.Pranam
                 target,
                 1);
 
-            target.SwitchHighLight(
+            target.SetHighlight(
                 true);
         }
 
@@ -298,7 +302,7 @@ namespace PranaTactics.Pranam
             _highlightCounts.Remove(
                 target);
 
-            target.SwitchHighLight(
+            target.SetHighlight(
                 false);
         }
 
@@ -319,7 +323,7 @@ namespace PranaTactics.Pranam
                     continue;
                 }
 
-                target.SwitchHighLight(
+                target.SetHighlight(
                     false);
             }
 

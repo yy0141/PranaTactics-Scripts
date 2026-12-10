@@ -115,6 +115,8 @@ namespace PranaTactics.Settings
             Controls ??= new ControlsSettings();
             Audio ??= new AudioSettings();
             Controls.MacroViewResetKey = KeyboardBinding.Validate(Controls.MacroViewResetKey, "R");
+            Controls.MacroHeightDisplayKey = KeyboardBinding.Validate(Controls.MacroHeightDisplayKey, "H");
+            Controls.MacroHudToggleKey = KeyboardBinding.Validate(Controls.MacroHudToggleKey, "F");
             Controls.MapKey = KeyboardBinding.Validate(Controls.MapKey, "M");
             Controls.WalkKey = KeyboardBinding.Validate(Controls.WalkKey, "Shift");
             Controls.StopKey = KeyboardBinding.Validate(Controls.StopKey, "Ctrl");

@@ -33,6 +33,21 @@ namespace PranaTactics.Board
         }
 
         /// <summary>
+        /// 対象Unitへ既に検知が確定した罠だけについて、発動までの残り時間を取得します。
+        /// </summary>
+        public bool TryGetRemaining(string trapId, int targetId, out float remaining)
+        {
+            remaining = 0.0f;
+            if (string.IsNullOrWhiteSpace(trapId) ||
+                !_pending.TryGetValue(trapId, out var entry) || entry.Message.TargetId != targetId)
+            {
+                return false;
+            }
+            remaining = entry.Remaining;
+            return remaining > 0.0f;
+        }
+
+        /// <summary>
         /// 有効なゲーム時間だけ待機を進め、裁定側には発動時刻を迎えた罠を一度返します。
         /// </summary>
         /// <param name="seconds">

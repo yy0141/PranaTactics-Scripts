@@ -1,3 +1,4 @@
+#if !EOS_DISABLE
 using System;
 using UnityEngine;
 
@@ -361,3 +362,4 @@ namespace PranaTactics.Unit.Networking.EOS
         }
     }
 }
+#endif

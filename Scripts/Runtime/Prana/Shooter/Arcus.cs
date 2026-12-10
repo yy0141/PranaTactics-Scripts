@@ -291,7 +291,12 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            FollowPreparationOwner();
+            if (CheckPreparationTimeout() || IsPalmLaunchPending())
+            {
+                return;
+            }
+
+            UpdateLaunchPreparation();
 
             ElapsedTime +=
                 Time.deltaTime;
@@ -316,18 +321,12 @@ namespace PranaTactics.Prana
 
                 case FlightState.Arcing:
                     UpdateArc();
+                    NotifyDescentThreat();
                     break;
 
                 case FlightState.Falling:
                     UpdateFall();
-
-                    if (_flightState ==
-                        FlightState.Falling)
-                    {
-                        SendThreat(
-                            false);
-                    }
-
+                    NotifyDescentThreat();
                     break;
 
                 case FlightState.Finished:
@@ -343,6 +342,22 @@ namespace PranaTactics.Prana
                     DestroyLocally(
                         false);
                     break;
+            }
+        }
+
+        /// <summary>
+        /// 対象上空への到達前から、確定済みの落下軌道を通知します。
+        /// </summary>
+        private void NotifyDescentThreat()
+        {
+            if (_flightState == FlightState.Arcing && Context.Speed > 0.0f)
+            {
+                float timeUntilDescent = Mathf.Max(0.0f, _arcTotalLength - _arcMoveDistance) / Context.Speed;
+                SendThreat(false, _arcEnd, timeUntilDescent);
+            }
+            else if (_flightState == FlightState.Falling)
+            {
+                SendThreat(false, transform.position);
             }
         }
 
@@ -438,8 +453,25 @@ namespace PranaTactics.Prana
         /// </summary>
         protected override bool TryPrepareLaunch()
         {
-            return TryResolveTargetPosition();
+            if (!TryResolveTargetPosition())
+            {
+                return false;
+            }
+
+            if (SourceControl != 0)
+            {
+                return true;
+            }
+
+            Vector3 origin = transform.position;
+            float height = GetMaximumWallHeight(origin, TargetPosition) + _minimumClearanceHeight;
+            float radius = AiProjectileClearance.GetProbeRadius(GetComponent<Collider>());
+            Vector3 descentOrigin = new Vector3(TargetPosition.x, height, TargetPosition.z);
+            return AiProjectileClearance.HasClearPath(origin, Vector3.up, height - origin.y, radius) &&
+                AiProjectileClearance.HasClearPath(descentOrigin, Vector3.down, height - TargetPosition.y, radius);
         }
+
+        internal float LaunchClearanceHeight => _minimumClearanceHeight;
 
         /// <summary>
         /// 発射時に確定した対象位置へ向かう飛行を開始します。
@@ -995,7 +1027,7 @@ namespace PranaTactics.Prana
 
         /// <summary>
         /// 攻撃対象の現在位置を取得し、
-        /// 水平方向の拡散を一度だけ適用します。
+        /// 円錐状の拡散を適用して飛行先を確定します。
         /// </summary>
         /// <returns>
         /// 有効な目標位置を確定できた場合は<c>true</c>です。
@@ -1034,70 +1066,13 @@ namespace PranaTactics.Prana
                 return false;
             }
 
-            Vector3 targetPosition =
-                targetMicroUnit.transform.position;
-
-            TargetPosition =
-                ApplyHorizontalSpread(
-                    targetPosition,
-                    Context.SpreadAngle);
+            Vector3 displacement = targetMicroUnit.transform.position - transform.position;
+            TargetPosition = transform.position + ShooterVolleyLayout.ApplyRandomSpread(displacement, Context.SpreadAngle);
 
             _hasResolvedTargetPosition =
                 true;
 
             return true;
-        }
-
-        /// <summary>
-        /// 対象位置へ水平方向の拡散を適用します。
-        /// </summary>
-        /// <param name="targetPosition">
-        /// 拡散前の対象位置です。
-        /// </param>
-        /// <param name="spreadAngle">
-        /// 左右を合わせた拡散角度です。
-        /// </param>
-        /// <returns>
-        /// 拡散後の対象位置です。
-        /// </returns>
-        private Vector3 ApplyHorizontalSpread(
-            Vector3 targetPosition,
-            float spreadAngle)
-        {
-            if (spreadAngle <= 0.0f)
-            {
-                return targetPosition;
-            }
-
-            Vector3 direction =
-                targetPosition -
-                transform.position;
-
-            if (direction.sqrMagnitude <
-                k_MinimumDirectionSqrMagnitude)
-            {
-                return targetPosition;
-            }
-
-            float targetDistance =
-                direction.magnitude;
-
-            direction.Normalize();
-
-            float randomYaw =
-                Random.Range(
-                    -spreadAngle * 0.5f,
-                    spreadAngle * 0.5f);
-
-            Vector3 spreadDirection =
-                Quaternion.AngleAxis(
-                    randomYaw,
-                    Vector3.up) *
-                direction;
-
-            return transform.position +
-                spreadDirection.normalized *
-                targetDistance;
         }
 
         /// <summary>

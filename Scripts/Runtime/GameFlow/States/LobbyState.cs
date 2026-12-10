@@ -2,6 +2,8 @@
 using UnityEngine.SceneManagement;
 
 using PranaTactics.Networking;
+using PranaTactics.UI.Screens.Formation;
+using PranaTactics.UI.Screens.GamePlayMode;
 
 namespace PranaTactics.GameFlow.States
 {
@@ -12,21 +14,47 @@ namespace PranaTactics.GameFlow.States
     {
         private const string k_LobbySceneName = "LobbyScene";
 
+        /// <summary>
+        /// シーン読み込みより先に開始したロビーカード動画の準備です。
+        /// </summary>
+        private LobbyPortraitPlayback _portraitPlayback;
+
+        /// <summary>
+        /// ゲームの時間倍率に依存しない動画の準備期限です。
+        /// </summary>
+        private float _videoWaitDeadline;
+
+        /// <summary>
+        /// シーン読み込みをまだ要求していない状態です。
+        /// </summary>
+        private bool _isWaitingForVideos;
+
         private bool _isLeaving;
 
+        /// <summary>
+        /// 動画の先頭フレームを準備してからロビーの読み込みを要求します。
+        /// </summary>
         public override void Enter()
         {
             _isLeaving = false;
+            _isWaitingForVideos = false;
             SceneManager.sceneLoaded += OnSceneLoaded;
 
             if (SceneManager.GetActiveScene().name == k_LobbySceneName)
             {
                 OnSceneLoaded(SceneManager.GetActiveScene(), LoadSceneMode.Single);
+                return;
             }
-            else
+
+            _portraitPlayback = LobbyPortraitPlayback.BeginSession();
+            if (PlayModeSelection.IsSoloPlay && !_portraitPlayback.IsSettled)
             {
-                NetworkSceneLoader.LoadScene(k_LobbySceneName);
+                _videoWaitDeadline = Time.realtimeSinceStartup + LobbyPortraitPlayback.k_MaximumPreparationSeconds;
+                _isWaitingForVideos = true;
+                return;
             }
+
+            NetworkSceneLoader.LoadScene(k_LobbySceneName);
         }
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
@@ -41,17 +69,28 @@ namespace PranaTactics.GameFlow.States
         }
 
         /// <summary>
-        /// ロビーでの操作は各UIへ委譲します。
+        /// 先頭フレームが揃うか待機期限に達したら、ロビーを読み込みます。
         /// </summary>
         public override void UpdateState()
         {
+            if (!_isWaitingForVideos ||
+                (!_portraitPlayback.IsSettled && Time.realtimeSinceStartup < _videoWaitDeadline))
+            {
+                return;
+            }
+
+            _isWaitingForVideos = false;
+            NetworkSceneLoader.LoadScene(k_LobbySceneName);
         }
 
         public override void Exit()
         {
             _isLeaving = true;
+            _isWaitingForVideos = false;
             SceneManager.sceneLoaded -= OnSceneLoaded;
             HideLobby();
+            LobbyPortraitPlayback.EndSession();
+            _portraitPlayback = null;
         }
 
         /// <remarks>

@@ -19,8 +19,7 @@ namespace PranaTactics.Pranam
                 return;
             }
 
-            Vector3 generatePosition =
-                MicroUnitBehavior.transform.position;
+            MicroUnitBehavior.TryGetShieldBody(out Vector3 generatePosition, out _, out _);
 
             CreateShieldObject(
                 _playerId,

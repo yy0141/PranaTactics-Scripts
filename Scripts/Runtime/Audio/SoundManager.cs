@@ -583,7 +583,8 @@ namespace PranaTactics.Audio
                 _currentBGMBaseVolume *
                 _bgmMasterVolume *
                 _masterVolume *
-                _feedbackBgmGain;
+                _feedbackBgmGain *
+                _operatorBgmGain;
         }
 
         /// <summary>
@@ -1023,6 +1024,8 @@ namespace PranaTactics.Audio
                 source.volume = Volume * _feedbackWorldGain;
             }
 
+            _operatorDuckSources[source] = Volume / Mathf.Max(0.00001f, _masterVolume * _seMasterVolume);
+            source.volume *= _operatorWorldGain;
             source.Play();
 
             float duration =
@@ -1062,6 +1065,7 @@ namespace PranaTactics.Audio
 
             source.Stop();
             _feedbackDuckSources.Remove(source);
+            _operatorDuckSources.Remove(source);
             source.clip = null;
             source.pitch = k_DefaultPitch;
             source.volume = k_DefaultVolume;

@@ -27,6 +27,7 @@ namespace PranaTactics.Match.Solo.Stages
             }
 
             var identifiers = new HashSet<string>(StringComparer.Ordinal);
+            int previousDifficulty = -1;
             foreach (SoloStageDefinition stage in catalog._stages)
             {
                 if (stage == null || !identifiers.Add(stage.StageId))
@@ -34,6 +35,12 @@ namespace PranaTactics.Match.Solo.Stages
                     throw new InvalidOperationException("ステージ参照が空、または識別子が重複しています。");
                 }
 
+                if ((int)stage.Difficulty < previousDifficulty)
+                {
+                    throw new InvalidOperationException("ステージはEasy、Normal、Hard、Disasterの順に配置してください。");
+                }
+
+                previousDifficulty = (int)stage.Difficulty;
                 stage.LoadConfiguration();
             }
 

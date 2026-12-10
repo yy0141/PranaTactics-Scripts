@@ -142,6 +142,14 @@ namespace PranaTactics.AI.Solo
     /// </remarks>
     public sealed class AiUnitTacticDirective
     {
+        public bool HasTrapPlacement { get; set; }
+        public Vector2Int TrapCoordinate { get; set; }
+        public string TrapWeaponDefinitionId { get; set; }
+        public bool TrapIsMain { get; set; }
+        public int TrapSlot { get; set; }
+        internal int TrapPlacementActionPointCost { get; set; }
+        public bool HasTrapReturn { get; set; }
+        public Vector2Int TrapReturnCoordinate { get; set; }
         public int PlayerId
         {
             get; set;

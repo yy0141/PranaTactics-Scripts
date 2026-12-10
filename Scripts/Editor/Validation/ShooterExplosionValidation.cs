@@ -4,6 +4,8 @@ using System.Reflection;
 using Newtonsoft.Json;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 using PranaTactics.Prana;
 using PranaTactics.Pranam;
@@ -25,6 +27,165 @@ namespace PranaTactics.Editor.Validation
         /// 今回の検証で生成した一時オブジェクトです。
         /// </summary>
         private static readonly List<GameObject> s_objects = new();
+
+        /// <summary>
+        /// EruptとFalleの粒子がFPSや一時的な停止によらず同じ状態になることを検証します。
+        /// </summary>
+        [MenuItem("Prana Tactics/Validation/Validate Explosion VFX Frame Rates")]
+        public static void RunVfxFrameRateComparison()
+        {
+            try
+            {
+                ValidateVfxQualitySettings();
+                Material material = Resources.Load<Material>("VFX/EruptExplosion");
+                Check(material != null && !ShaderUtil.ShaderHasError(material.shader),
+                    "爆発シェーダーにエラーがあります。");
+                ShooterPranamData erupt = AssetDatabase.LoadAssetAtPath<ShooterPranamData>(
+                    "Assets/Datas/TriggerAssets/Shooter/Erupt.asset");
+                ExplosiveTrapperPranamData falle = AssetDatabase.LoadAssetAtPath<ExplosiveTrapperPranamData>(
+                    "Assets/Datas/TriggerAssets/Option/Trapper/Landmine.asset");
+                Check(erupt != null && falle != null, "爆発設定が見つかりません。");
+                var configurations = new List<ShooterExplosionSettings> { erupt.Explosion, falle.Explosion };
+                foreach (ShooterExplosionSettings original in new[] { erupt.Explosion, falle.Explosion })
+                {
+                    foreach (string parameters in new[]
+                    {
+                        "{\"_smokeDensity\":0,\"_smokeExpansionMultiplier\":0.5}",
+                        "{\"_smokeDensity\":0.5,\"_smokeExpansionMultiplier\":1,\"_fireSizeMultiplier\":1.5}",
+                        "{\"_smokeDensity\":2,\"_smokeExpansionMultiplier\":2}",
+                        "{\"_smokeDensity\":4,\"_smokeExpansionMultiplier\":8}"
+                    })
+                    {
+                        ShooterExplosionSettings configuration = original.CreateSnapshot();
+                        JsonConvert.PopulateObject(parameters, configuration);
+                        configurations.Add(configuration);
+                    }
+                }
+
+                foreach (ShooterExplosionSettings settings in configurations)
+                {
+                    foreach (double age in new[] { 0.1, 0.5, 1.0, 2.0, settings.VfxLifetime + 0.1 })
+                    {
+                        ParticleSystem.Particle[][] expected = SampleVfx(settings, age, 60);
+                        foreach (int frameRate in new[] { 15, 30, 144, 0 })
+                        {
+                            ParticleSystem.Particle[][] actual = SampleVfx(settings, age, frameRate);
+                            CompareParticles(expected, actual, $"age={age}, FPS={frameRate}");
+                        }
+                    }
+                }
+
+                Debug.Log("EXPLOSION VFX FRAME RATES PASSED: Erupt/Falle, 15/30/60/144 FPS, hitch, shader age, pause, lifetime.");
+            }
+            finally
+            {
+                ClearObjects();
+            }
+        }
+
+        /// <summary>
+        /// 各品質が実在するURP設定を使用し、爆発のHDR色を保持することを確認します。
+        /// </summary>
+        private static void ValidateVfxQualitySettings()
+        {
+            for (int i = 0; i < QualitySettings.names.Length; i++)
+            {
+                RenderPipelineAsset pipeline = QualitySettings.GetRenderPipelineAssetAt(i);
+                if (pipeline == null)
+                {
+                    pipeline = GraphicsSettings.defaultRenderPipeline;
+                }
+
+                Check(pipeline is UniversalRenderPipelineAsset universal && universal.supportsHDR,
+                    $"{QualitySettings.names[i]}で爆発のHDR色を保持できません。");
+            }
+        }
+
+        /// <summary>
+        /// 指定FPSの描画時刻を再現し、同じ経過時間の粒子とシェーダーを取得します。
+        /// </summary>
+        private static ParticleSystem.Particle[][] SampleVfx(
+            ShooterExplosionSettings settings, double age, int frameRate)
+        {
+            ClearObjects();
+            Type factory = typeof(ShooterPranaBase).Assembly.GetType("PranaTactics.Prana.ShooterExplosionVfx", true);
+            GameObject root = CreateExplosionVfx(factory, settings);
+            Type playbackType = factory.Assembly.GetType("PranaTactics.Prana.ShooterExplosionVfxPlayback", true);
+            Component playback = root.GetComponent(playbackType);
+            MethodInfo simulate = playbackType.GetMethod("SimulateTo", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check(playback != null && simulate != null, "固定刻みの再生処理がありません。");
+            for (int frame = 1; frameRate > 0 && (double)frame / frameRate < age; frame++)
+            {
+                simulate.Invoke(playback, new object[] { (double)frame / frameRate });
+            }
+
+            simulate.Invoke(playback, new object[] { age });
+            simulate.Invoke(playback, new object[] { age });
+            ParticleSystem[] systems = root.GetComponentsInChildren<ParticleSystem>();
+            Check(systems.Length == 1 && systems[0].name == "Sparks", "火花以外の粒子が残っています。");
+            ParticleSystem sparks = systems[0];
+            Check(!sparks.useAutoRandomSeed && sparks.randomSeed != 0 && sparks.isPaused &&
+                sparks.main.cullingMode == ParticleSystemCullingMode.AlwaysSimulate, "火花の固定刻み設定が不正です。");
+            var particles = new ParticleSystem.Particle[sparks.particleCount];
+            sparks.GetParticles(particles);
+            float expectedAge = (float)Math.Floor(age * 30.0) / 30.0f;
+            Check(expectedAge <= settings.VfxDuration + 1.0f / 30.0f || particles.Length == 0,
+                "寿命後に火花が残っています。");
+
+            MeshRenderer[] billboards = root.GetComponentsInChildren<MeshRenderer>();
+            Check(billboards.Length == 1 + Mathf.CeilToInt(settings.SmokeDensity),
+                "炎と煙のフリップブック枚数が不正です。");
+            var properties = new MaterialPropertyBlock();
+            foreach (MeshRenderer renderer in billboards)
+            {
+                renderer.GetPropertyBlock(properties);
+                Near(properties.GetFloat("_ExplosionAge"), expectedAge, "フリップブックの経過時間");
+                Vector4 flipbook = properties.GetVector("_FlipbookSettings");
+                Near(flipbook.y, flipbook.x > 0.0f ? 0.22f : 0.0f, "周囲の煙だけを近距離で省略する設定");
+                if (properties.GetFloat("_UseSmokeFront") > 1.5f)
+                {
+                    float coreDiameter = properties.GetVector("_SmokeTiming").z;
+                    Near(coreDiameter / (settings.Radius * 2.45f),
+                        settings.SmokeExpansionMultiplier / 1.5f, "拡散に合わせた煙の大きさ");
+                    Vector4 motion = properties.GetVector("_BillboardMotion");
+                    Check(new Vector3(motion.x, motion.y, motion.z).magnitude <= coreDiameter * 0.44f &&
+                        motion.w >= coreDiameter * 0.75f && motion.w <= coreDiameter,
+                        "煙の周囲層が中心層から離れすぎています。");
+                }
+                else
+                {
+                    Near(properties.GetVector("_BillboardMotion").w, settings.Radius * 2.8f * settings.FireSizeMultiplier,
+                        "設定した炎の大きさ");
+                }
+            }
+
+            return new[] { particles };
+        }
+
+        /// <summary>
+        /// 同じ経過時間の粒子数、位置、速度、寿命、サイズ、回転と色を比較します。
+        /// </summary>
+        private static void CompareParticles(
+            ParticleSystem.Particle[][] expected, ParticleSystem.Particle[][] actual, string label)
+        {
+            for (int stage = 0; stage < expected.Length; stage++)
+            {
+                Check(expected[stage].Length == actual[stage].Length, $"{label}: 粒子数が異なります。");
+                for (int i = 0; i < expected[stage].Length; i++)
+                {
+                    ParticleSystem.Particle first = expected[stage][i];
+                    ParticleSystem.Particle second = actual[stage][i];
+                    Check(first.randomSeed == second.randomSeed &&
+                        Vector3.Distance(first.position, second.position) < 0.00001f &&
+                        Vector3.Distance(first.velocity, second.velocity) < 0.00001f &&
+                        Mathf.Abs(first.remainingLifetime - second.remainingLifetime) < 0.00001f &&
+                        Vector3.Distance(first.startSize3D, second.startSize3D) < 0.00001f &&
+                        Vector3.Distance(first.rotation3D, second.rotation3D) < 0.00001f &&
+                        first.startColor.Equals(second.startColor),
+                        $"{label}: stage={stage}, particle={i} の状態が異なります。");
+                }
+            }
+        }
 
         /// <summary>
         /// アセット、通信往復、球状の判定と各シールドの防御を検証します。
@@ -83,11 +244,13 @@ namespace PranaTactics.Editor.Validation
             Near(settings.CalculateDamage(100.0f, 2.5f), 50.0f, "半径中央の減衰");
             Near(settings.CalculateDamage(100.0f, 5.1f), 0.0f, "範囲外");
             var context = new PranamContext { Attack = 100.0f, Explosion = settings.CreateSnapshot() };
+            JsonConvert.PopulateObject("{\"_fireSizeMultiplier\":1.5}", context.Explosion);
             PranamContext restored = JsonConvert.DeserializeObject<PranamContext>(JsonConvert.SerializeObject(context));
             Check(restored.Explosion.Enabled, "通信で爆発設定が失われました。");
             Near(restored.Explosion.Radius, settings.Radius, "通信後の半径");
             Near(restored.Explosion.VfxColor.r, settings.VfxColor.r, "通信後のHDR色");
             Near(restored.Explosion.FlashColor.g, settings.FlashColor.g, "通信後の閃光色");
+            Near(restored.Explosion.FireSizeMultiplier, 1.5f, "通信後の炎の大きさ");
             Near(restored.Explosion.SmokeColor.a, settings.SmokeColor.a, "通信後の煙の透明度");
             Near(restored.Explosion.SmokeDuration, settings.SmokeDuration, "通信後の煙の寿命");
             Near(restored.Explosion.SmokeStartDelay, settings.SmokeStartDelay, "通信後の煙の開始時間");
@@ -95,6 +258,8 @@ namespace PranaTactics.Editor.Validation
             Near(restored.Explosion.SmokeFadeInDuration, settings.SmokeFadeInDuration, "通信後の煙の濃くなる時間");
             Near(restored.Explosion.SmokeFadeOutDuration, settings.SmokeFadeOutDuration, "通信後の煙の薄くなる時間");
             Near(restored.Explosion.SmokeIrregularity, settings.SmokeIrregularity, "通信後の煙の不規則さ");
+            Near(restored.Explosion.SmokeDensity, settings.SmokeDensity, "通信後の煙の密集率");
+            Near(restored.Explosion.SmokeExpansionMultiplier, settings.SmokeExpansionMultiplier, "通信後の煙の拡散倍率");
             Check(!ReferenceEquals(context.Explosion, settings), "発射時の設定が共有されています。");
             var edited = new SerializedObject(data);
             float original = settings.FalloffRatio;
@@ -232,44 +397,55 @@ namespace PranaTactics.Editor.Validation
             Check(material != null && material.shader != null && !ShaderUtil.ShaderHasError(material.shader),
                 "爆発シェーダーにエラーがあります。");
             Type type = typeof(ShooterPranaBase).Assembly.GetType("PranaTactics.Prana.ShooterExplosionVfx", true);
-            type.GetMethod("Play").Invoke(null, new object[] { s_origin, data.Explosion });
-            GameObject root = GameObject.Find("Erupt Explosion");
-            Check(root != null, "VFXが生成されませんでした。");
-            s_objects.Add(root);
+            GameObject root = CreateExplosionVfx(type, data.Explosion);
             int effectLayer = LayerMask.NameToLayer("Trigger");
             Check(effectLayer >= 0 && root.layer == effectLayer,
                 "爆発VFXが戦闘カメラに表示されるレイヤーではありません。");
             ValidateVfxCameras(effectLayer);
+            Check(material.GetTexture("_Flipbook") is Texture2D atlas && atlas.width == 512 && atlas.height == 1024,
+                "炎と煙のフリップブックが割り当てられていません。");
             ParticleSystem[] particles = root.GetComponentsInChildren<ParticleSystem>();
-            Check(particles.Length == 2, "炎と煙を兼ねる粒子、または火花が生成されませんでした。");
-            foreach (ParticleSystem particle in particles)
+            Check(particles.Length == 1 && particles[0].gameObject.layer == effectLayer &&
+                !particles[0].noise.enabled && particles[0].main.maxParticles == 10,
+                "火花の構成が不正です。");
+            MeshRenderer fire = root.transform.Find("Fire").GetComponent<MeshRenderer>();
+            Check(fire.gameObject.layer == effectLayer && fire.sharedMaterial == material, "炎の描画設定が不正です。");
+            var properties = new MaterialPropertyBlock();
+            fire.GetPropertyBlock(properties);
+            Near(properties.GetFloat("_UseSmokeFront"), 1.0f, "炎の描画層");
+            Vector4 smokeTiming = properties.GetVector("_SmokeTiming");
+            Near(smokeTiming.x, data.Explosion.SmokeStartDelay, "煙の開始時間");
+            Near(smokeTiming.y, data.Explosion.SmokeTransitionDuration, "煙の移行時間");
+            Near(properties.GetVector("_SmokeAlphaTiming").z, data.Explosion.VfxLifetime, "煙の寿命");
+
+            GameObject groundEffect = CreateExplosionVfx(type, data.Explosion, grounded: true);
+            MeshRenderer[] impactLayers = root.GetComponentsInChildren<MeshRenderer>();
+            MeshRenderer[] groundLayers = groundEffect.GetComponentsInChildren<MeshRenderer>();
+            Check(groundLayers.Length == impactLayers.Length, "地表用の描画枚数が変化しています。");
+            for (int i = 0; i < groundLayers.Length; i++)
             {
-                Check(particle.gameObject.layer == effectLayer,
-                    "爆発VFXの子粒子が戦闘カメラの描画レイヤーではありません。");
-                Check(particle.shape.shapeType == ParticleSystemShapeType.Sphere, "球体を基準としたVFXではありません。");
-                particle.Simulate(particle.main.startDelay.constantMax + 0.1f, true, true);
-                Check(particle.particleCount > 0, "爆発粒子がありません。");
-                if (particle.name == "Fire")
-                {
-                    Near(particle.main.startLifetime.constantMax,
-                        data.Explosion.VfxLifetime, "炎から煙までの寿命");
-                    var properties = new MaterialPropertyBlock();
-                    particle.GetComponent<ParticleSystemRenderer>().GetPropertyBlock(properties);
-                    Near(properties.GetFloat("_UseSmokeFront"), 1.0f, "外周からの煙の進行");
-                    Near(properties.GetFloat("_SmokeIrregularity"), data.Explosion.SmokeIrregularity, "煙の輪郭の不規則さ");
-                    Check(particle.noise.enabled == (data.Explosion.SmokeIrregularity > 0.0f),
-                        "煙の流れのノイズが設定と一致しません。");
-                    Vector4 smokeTiming = properties.GetVector("_SmokeTiming");
-                    Near(smokeTiming.x, data.Explosion.SmokeStartDelay, "描画へ渡す煙の開始時間");
-                    Near(smokeTiming.y, data.Explosion.SmokeTransitionDuration, "描画へ渡す煙の移行時間");
-                    Near(properties.GetColor("_FlashColor").g, data.Explosion.FlashColor.g, "黄色い閃光");
-                    Near(properties.GetColor("_SmokeColor").r, data.Explosion.SmokeColor.r, "煙の色");
-                    Vector4 smokeAlphaTiming = properties.GetVector("_SmokeAlphaTiming");
-                    Near(smokeAlphaTiming.x, data.Explosion.SmokeFadeInDuration, "煙のAlpha増加時間");
-                    Near(smokeAlphaTiming.y, data.Explosion.SmokeFadeOutDuration, "煙のAlpha減少時間");
-                    Near(smokeAlphaTiming.z, data.Explosion.VfxLifetime, "煙のAlphaがゼロになる時間");
-                }
+                impactLayers[i].GetPropertyBlock(properties);
+                Vector4 impactMotion = properties.GetVector("_BillboardMotion");
+                groundLayers[i].GetPropertyBlock(properties);
+                Vector4 groundMotion = properties.GetVector("_BillboardMotion");
+                Near(properties.GetVector("_FlipbookSettings").w, 1.0f, "地表に合わせる描画設定");
+                Check(groundMotion.y >= 0.0f, "地表の煙が地下に向かって広がっています。");
+                Check(new Vector2(impactMotion.x, impactMotion.z).sqrMagnitude == 0.0f ||
+                    new Vector2(groundMotion.x, groundMotion.z).sqrMagnitude > 0.0f, "地表の煙の奥行きが失われています。");
             }
+        }
+
+        /// <summary>
+        /// 生成者のルートを指定し、爆発がその配下で着弾座標を保持することを検証します。
+        /// </summary>
+        private static GameObject CreateExplosionVfx(Type factory, ShooterExplosionSettings settings, bool grounded = false)
+        {
+            Transform worldRoot = CreateObject("PranamWorldRoot", Vector3.right * 3.0f).transform;
+            factory.GetMethod("Play").Invoke(null, new object[] { s_origin, settings, worldRoot, grounded });
+            Transform effect = worldRoot.Find("Erupt Explosion");
+            Check(effect != null, "爆発VFXが生成者のルートにありません。");
+            Check((effect.position - s_origin).sqrMagnitude < 0.0001f, "爆発VFXの着弾座標がずれています。");
+            return effect.gameObject;
         }
 
         /// <summary>

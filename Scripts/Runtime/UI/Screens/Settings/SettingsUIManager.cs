@@ -1,11 +1,9 @@
-﻿using System;
+using System;
 using Newtonsoft.Json;
 using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-using PranaTactics.GameFlow;
-using PranaTactics.GameFlow.States;
 using PranaTactics.Match.Phases;
 using PranaTactics.Settings;
 
@@ -19,7 +17,12 @@ namespace PranaTactics.UI.Screens
         [SerializeField]
         private TMP_FontAsset _font;
 
+        [SerializeField]
+        private UiScreenRoot _screen;
+
         private SettingsScreenView _view;
+        private readonly SettingsNavigationService _navigation = new();
+        private SettingsMenuPresenter _menuPresenter;
 
         private GameMenuView _menu;
 
@@ -43,12 +46,18 @@ namespace PranaTactics.UI.Screens
         {
             if (Instance != null && Instance != this)
             {
-                gameObject.SetActive(false);
-                Destroy(gameObject);
+                transform.root.gameObject.SetActive(false);
+                Destroy(transform.root.gameObject);
 
                 return;
             }
 
+            if (_screen == null || _screen.Content == null || _screen.Overlay == null)
+            {
+                throw new InvalidOperationException("設定画面のルート、ContentまたはOverlayが未設定です。");
+            }
+
+            _menuPresenter = new SettingsMenuPresenter(() => _navigation.SceneName, () => _navigation.IsSolo);
             var catalog = new SettingsCatalog();
             TextAsset asset = Resources.Load<TextAsset>("Settings/settings-view");
 
@@ -67,30 +76,30 @@ namespace PranaTactics.UI.Screens
                 SettingsManager.TrySave,
                 SettingsManager.NotifyChanged);
 
-            _view = new SettingsScreenView(
-                transform,
+            _view = SettingsScreenView.Create(
+                _screen.Content,
                 _font,
                 definition,
                 presenter,
                 ReturnToMenu,
                 BackToLobby);
-            _menu = new GameMenuView(
-                transform,
+            _menu = GameMenuView.Create(
+                _screen.Content,
                 _font,
                 OpenSettings,
                 Close,
                 RequestQuit,
                 StartTutorial,
                 RequestBackToLobby);
-            _confirmation = new MenuConfirmationView(transform, _font);
+            _confirmation = MenuConfirmationView.Create(_screen.Overlay, _font);
             Instance = this;
-            DontDestroyOnLoad(gameObject);
+            DontDestroyOnLoad(transform.root.gameObject);
             SceneManager.activeSceneChanged += OnActiveSceneChanged;
         }
 
         private void Update()
         {
-            if (Training.TrainingCharacterSelectionView.IsOpen ||
+            if (UiSceneNavigation.IsChanging || Training.TrainingCharacterSelectionView.IsOpen ||
                 SceneManager.GetSceneByName(CharacterProfile.CharacterProfileNavigation.k_SceneName).isLoaded ||
                 PranamProfile.PranamProfileNavigation.IsOpenOrLoading)
             {
@@ -215,9 +224,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void ConfigureMenu()
         {
-            string scene = SceneManager.GetActiveScene().name;
-
-            _menu.Configure(MenuScenePolicy.CanStartTutorial(scene), CanReturnToLobby(), CanLeaveGame());
+            _menu.Configure(_menuPresenter.CanStartTutorial, CanReturnToLobby(), CanLeaveGame());
         }
 
         /// <summary>
@@ -225,8 +232,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private bool CanLeaveGame()
         {
-            return MenuScenePolicy.CanLeaveGame(SceneManager.GetActiveScene().name,
-                GameFlowManager.Instance != null && GameFlowManager.Instance.IsSoloPlay);
+            return _menuPresenter.CanLeaveGame;
         }
 
         /// <summary>
@@ -234,8 +240,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private bool CanReturnToLobby()
         {
-            return MenuScenePolicy.CanReturnToLobby(SceneManager.GetActiveScene().name,
-                GameFlowManager.Instance != null && GameFlowManager.Instance.IsSoloPlay);
+            return _menuPresenter.CanReturnToLobby;
         }
 
         /// <summary>
@@ -243,7 +248,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void StartTutorial()
         {
-            if (!MenuScenePolicy.CanStartTutorial(SceneManager.GetActiveScene().name))
+            if (!_menuPresenter.CanStartTutorial)
             {
                 return;
             }
@@ -252,7 +257,7 @@ namespace PranaTactics.UI.Screens
 
             if (!IsOpen)
             {
-                GameFlowManager.Instance?.ChangeState(new TutorialState());
+                _navigation.OpenTutorial();
             }
         }
 
@@ -297,11 +302,7 @@ namespace PranaTactics.UI.Screens
                 return;
             }
 
-#if UNITY_EDITOR
-            UnityEditor.EditorApplication.isPlaying = false;
-#else
-            Application.Quit();
-#endif
+            UiApplicationExit.Request();
         }
 
         public void Close()
@@ -394,7 +395,7 @@ namespace PranaTactics.UI.Screens
 
             if (!IsOpen)
             {
-                GameFlowManager.Instance?.ChangeState(new LobbyState());
+                _navigation.ReturnToLobby();
             }
         }
     }

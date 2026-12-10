@@ -78,6 +78,20 @@ namespace PranaTactics.Unit
             }
 
             bool canInteract = CanInteract();
+            if (canInteract && KeyboardBindingInput.IsPressed(SettingsManager.Current.Controls.MacroHeightDisplayKey))
+            {
+                BoardManager board = BoardManager.Instance;
+                if (board != null)
+                {
+                    bool wasVisible = board.AreMacroHeightsVisible;
+                    board.ToggleMacroHeights();
+                    if (board.AreMacroHeightsVisible != wasVisible)
+                    {
+                        HeightDisplayInputCount++;
+                    }
+                }
+            }
+
             if (canInteract && KeyboardBindingInput.IsPressed(SettingsManager.Current.Controls.MacroViewResetKey))
             {
                 ResetViewPosition();
@@ -144,6 +158,7 @@ namespace PranaTactics.Unit
 
         public int PanInputCount { get; private set; }
         public int ViewResetInputCount { get; private set; }
+        public int HeightDisplayInputCount { get; private set; }
 
         public int ZoomOutInputCount
         {
@@ -266,6 +281,8 @@ namespace PranaTactics.Unit
                 _initialFarClip,
                 _camera.transform.position.y - bounds.min.y +
                 10.0f);
+
+            BoardManager.Instance.UpdateMacroHeightScale(_camera, _zoom);
         }
 
         /// <summary>

@@ -10,6 +10,7 @@ using PranaTactics.Controls;
 using PranaTactics.Core;
 using PranaTactics.GameFlow;
 using PranaTactics.Match.Solo;
+using PranaTactics.Settings;
 using PranaTactics.UI.Gameplay;
 using PranaTactics.Unit;
 using PranaTactics.Unit.Networking.Local;
@@ -249,11 +250,13 @@ namespace PranaTactics.Match.Phases
                 }
 
                 List<PlayerInfo> players;
+                bool useAiSpectatorMode = GameBuildSettings.SoloAiSpectatorMode;
 #if UNITY_EDITOR || PV_CAPTURE
                 PranaTactics.Promo.PvGameplayScenario capture = matchManager.CaptureScenario;
 
                 if (capture != null)
                 {
+                    useAiSpectatorMode = false;
                     players = PranaTactics.Promo.PvGameplaySpawnPlan.CreatePlayers(capture, boardManager);
                 }
                 else
@@ -272,7 +275,8 @@ namespace PranaTactics.Match.Phases
 
                 unitManager.Initialize(
                     playerService,
-                    new LocalUnitFactory());
+                    new LocalUnitFactory(),
+                    useAiSpectatorMode);
 
 #if UNITY_EDITOR || PV_CAPTURE
                 if (capture != null)
@@ -312,8 +316,7 @@ namespace PranaTactics.Match.Phases
                     players)
                 {
                     if (player == null ||
-                        player.PlayerId ==
-                        k_LocalPlayerId)
+                        (player.PlayerId == k_LocalPlayerId && !useAiSpectatorMode))
                     {
                         continue;
                     }
@@ -422,23 +425,40 @@ namespace PranaTactics.Match.Phases
             }
 
             configuration.ValidateCharacters(name => repository.GetCharacterData(name) != null);
+            SoloAiCombatSettings combatSettings =
+                Resources.Load<SoloAiCombatSettings>("Solo/SoloAiCombatSettings") ??
+                throw new InvalidOperationException("ソロAIの戦闘倍率設定を取得できません。");
+            AiDifficulty difficulty = configuration.EnemyAi?.Difficulty ?? AiDifficulty.Normal;
             var players = new List<PlayerInfo>(configuration.TotalPlayerCount);
             foreach (SoloBattleParticipant participant in configuration.CreateParticipants(localCharacterName))
             {
+                (float health, float weaponPower) = participant.PlayerId != 0
+                    ? combatSettings.GetMultipliers(difficulty, participant.TeamId == 0)
+                    : (1.0f, 1.0f);
+                var initialStats = new UnitInitialStats
+                {
+                    HasMoveSpeed = participant.Stats.MoveSpeed.HasValue,
+                    MoveSpeed = participant.Stats.MoveSpeed.GetValueOrDefault(),
+                    HasPranaCapacity = participant.Stats.PranaCapacity.HasValue,
+                    PranaCapacity = participant.Stats.PranaCapacity.GetValueOrDefault(),
+                    HasActionPoint = participant.Stats.ActionPoint.HasValue,
+                    ActionPoint = participant.Stats.ActionPoint.GetValueOrDefault(),
+                    HasAiCombatMultipliers = health != 1.0f || weaponPower != 1.0f,
+                    AiHealthMultiplier = health,
+                    AiAttackMultiplier = weaponPower
+                };
+                if (!initialStats.IsValid())
+                {
+                    throw new InvalidOperationException(
+                        $"ソロUnitの初期値が不正です。難易度={difficulty}, チーム={participant.TeamId}");
+                }
+
                 players.Add(new PlayerInfo
                 {
                     PlayerId = participant.PlayerId,
                     TeamId = participant.TeamId,
                     CharacterName = participant.CharacterName,
-                    InitialStats = new UnitInitialStats
-                    {
-                        HasMoveSpeed = participant.Stats.MoveSpeed.HasValue,
-                        MoveSpeed = participant.Stats.MoveSpeed.GetValueOrDefault(),
-                        HasPranaCapacity = participant.Stats.PranaCapacity.HasValue,
-                        PranaCapacity = participant.Stats.PranaCapacity.GetValueOrDefault(),
-                        HasActionPoint = participant.Stats.ActionPoint.HasValue,
-                        ActionPoint = participant.Stats.ActionPoint.GetValueOrDefault()
-                    },
+                    InitialStats = initialStats,
                     Coordinate = Vector2Int.zero,
                     Rotation = Vector3.zero
                 });

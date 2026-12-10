@@ -11,7 +11,7 @@ namespace PranaTactics.Pranam
     fileName = "ShooterPranamData",
     menuName = "Prana Tactics/Pranam/Shooter Pranam Data",
     order = 2)]
-    public sealed class ShooterPranamData : PranamData, IHitSlowdownPranamData
+    public sealed class ShooterPranamData : AttackPranamData, IHitSlowdownPranamData
     {
         /// <summary>
         /// 着弾爆発の設定です。無効の場合は通常の射出弾として動作します。
@@ -50,9 +50,10 @@ namespace PranaTactics.Pranam
         private float _angle;
 
         /// <summary>
-        /// 攻撃可能距離または攻撃範囲の直径です。
+        /// 原点からの攻撃可能距離を表すマス数です。
         /// </summary>
         [Min(0.0f)]
+        [Tooltip("射程をマス数で指定します。小数も使用できます。実距離はボードの配置間隔から計算します。")]
         [SerializeField]
         private float _diameter;
 
@@ -72,7 +73,7 @@ namespace PranaTactics.Pranam
         private float _bulletSpeed;
 
         /// <summary>
-        /// 弾道が拡散する最大角度です。
+        /// 弾道が拡散する円錐の全角です。
         /// </summary>
         [Header("Projectile")]
         [Range(0.0f, 180.0f)]

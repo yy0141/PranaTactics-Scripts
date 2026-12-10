@@ -4,14 +4,6 @@ using PranaTactics.UI.Interaction;
 
 namespace PranaTactics.UI.Screens.SoloStageSelect
 {
-    public enum StageSelectAction
-    {
-        Select,
-        Begin,
-        Home,
-        PreviousPage,
-        NextPage
-    }
 
     /// <summary>
     /// ステージ選択操作を既存のクリック状態機械へ接続します。

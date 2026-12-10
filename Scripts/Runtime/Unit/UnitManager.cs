@@ -6,8 +6,10 @@ using PranaTactics.AI.Solo;
 using PranaTactics.Board;
 using PranaTactics.Controls;
 using PranaTactics.Controls.AI;
+using PranaTactics.Match;
 using PranaTactics.Match.Phases;
 using PranaTactics.Networking;
+using PranaTactics.UI.Screens;
 using PranaTactics.Unit.Movement;
 using PranaTactics.Unit.Networking;
 using PranaTactics.Unit.Networking.Local;
@@ -60,21 +62,50 @@ namespace PranaTactics.Unit
             NetworkServiceLocator.Online.IsHost;
 
         /// <summary>
-        /// 占有中の移動先への出発を禁止します。
+        /// 現在占有中のマスと別Unitが移動中の行き先への出発を禁止します。
         /// </summary>
-        public bool IsMicroCellOccupied(Vector2Int coordinate, int exceptPlayerId)
+        public bool IsMicroCellUnavailable(Vector2Int coordinate, int exceptPlayerId)
+        {
+            long cell = ((long)coordinate.x << 32) | (uint)coordinate.y;
+            return MicroMovementArbiter.IsCellUnavailable(GetMicroMovementParticipants(), cell, exceptPlayerId);
+        }
+
+        /// <summary>
+        /// 迂回探索に使用する他Unitの占有マスと移動先を取得します。
+        /// </summary>
+        internal HashSet<long> CaptureUnavailableMicroCells(int exceptPlayerId)
+        {
+            var unavailable = new HashSet<long>();
+            foreach (IMicroMovementParticipant participant in GetMicroMovementParticipants())
+            {
+                if (participant.MovementPlayerId == exceptPlayerId)
+                {
+                    continue;
+                }
+
+                unavailable.Add(participant.OccupiedCell);
+                if (participant.IsAdvancing)
+                {
+                    unavailable.Add(participant.DestinationCell);
+                }
+            }
+
+            return unavailable;
+        }
+
+        /// <summary>
+        /// 移動開始判定と共通裁定に使用するミクロUnitを列挙します。
+        /// </summary>
+        private IEnumerable<IMicroMovementParticipant> GetMicroMovementParticipants()
         {
             foreach (UnitBehavior unit in GetAllUnitBehaviors())
             {
                 MicroUnitBehavior micro = unit.GetMicroUnitBehavior();
-                if (micro != null && !micro.IsDead && unit.GetOwnerId() != exceptPlayerId &&
-                    micro.GetCurrentCoordinate() == coordinate)
+                if (micro != null && micro.IsMovementAlive)
                 {
-                    return true;
+                    yield return micro;
                 }
             }
-
-            return false;
         }
 
         /// <summary>
@@ -90,14 +121,7 @@ namespace PranaTactics.Unit
             }
 
             _movementParticipants.Clear();
-            foreach (UnitBehavior unit in GetAllUnitBehaviors())
-            {
-                MicroUnitBehavior micro = unit.GetMicroUnitBehavior();
-                if (micro != null && !micro.IsDead)
-                {
-                    _movementParticipants.Add(micro);
-                }
-            }
+            _movementParticipants.AddRange(GetMicroMovementParticipants());
 
             _movementArbiter.Tick(_movementParticipants, Time.deltaTime);
             foreach (IMicroMovementParticipant participant in _movementParticipants)
@@ -179,6 +203,13 @@ namespace PranaTactics.Unit
         private UnitBehavior _localUnit;
 
         public int ControlledUnitId => _localUnit != null ? _localUnit.PlayerId : LocalPlayerId;
+
+        internal bool IsAiSpectatorMode { get; private set; }
+
+        /// <summary>
+        /// 観戦対象の切り替えに使用する右クリックと右ドラッグの判定です。
+        /// </summary>
+        private readonly MacroCameraDragGesture _spectatorClick = new();
 
         public bool IsInitialized
         {
@@ -277,11 +308,12 @@ namespace PranaTactics.Unit
         }
 
         /// <summary>
-        /// 再スポーン待機時間を更新します。
+        /// 再スポーン待機時間と観戦入力を更新します。
         /// </summary>
         private void Update()
         {
             UpdateRespawnRequests();
+            UpdateAiSpectatorInput();
         }
 
         /// <summary>
@@ -293,12 +325,16 @@ namespace PranaTactics.Unit
         /// <param name="unitFactory">
         /// 現在の通信方式に対応したユニットFactoryです。
         /// </param>
+        /// <param name="useAiSpectatorMode">
+        /// ソロ対戦でプレイヤー枠の操作をAIに任せる場合は<c>true</c>です。
+        /// </param>
         /// <exception cref="ArgumentNullException">
         /// いずれかの引数が<c>null</c>の場合に発生します。
         /// </exception>
         public void Initialize(
             IPlayerService playerService,
-            IUnitFactory unitFactory)
+            IUnitFactory unitFactory,
+            bool useAiSpectatorMode = false)
         {
             if (playerService == null)
             {
@@ -317,6 +353,8 @@ namespace PranaTactics.Unit
 
             _unitFactory =
                 unitFactory;
+            IsAiSpectatorMode = useAiSpectatorMode;
+            _spectatorClick.Cancel();
 
             if (_units.TryGetValue(
                     LocalPlayerId,
@@ -587,6 +625,7 @@ namespace PranaTactics.Unit
 
             _aiControlledPlayerIds.Add(
                 playerId);
+            MatchManager.Instance?.RecordResultControl(playerId, false);
 
             _aiMoveEnabledByPlayerId[playerId] =
                 canMove;
@@ -1457,10 +1496,98 @@ namespace PranaTactics.Unit
         private void SetLocalUnit(
             UnitBehavior unitBehavior)
         {
+            UnitBehavior previousUnit = _localUnit;
             _localUnit =
                 unitBehavior;
+            if (unitBehavior != null && !IsAiSpectatorMode)
+            {
+                MatchManager.Instance?.RecordResultControl(unitBehavior.PlayerId, true);
+            }
 
             RefreshAllLocalPresentations();
+            if (IsAiSpectatorMode && previousUnit != unitBehavior)
+            {
+                previousUnit?.GetMicroUnitBehavior()?.RefreshObservedSniperScope();
+                unitBehavior?.GetMicroUnitBehavior()?.RefreshObservedSniperScope();
+            }
+        }
+
+        /// <summary>
+        /// マクロとミクロで短い右クリックを受け取り、ドラッグと区別します。
+        /// </summary>
+        private void UpdateAiSpectatorInput()
+        {
+            MatchPhaseManager phases = MatchPhaseManager.Instance;
+            if (!IsAiSpectatorMode || !Application.isFocused || phases == null ||
+                (phases.CurrentPhase != MatchPhase.Macro && phases.CurrentPhase != MatchPhase.Micro) ||
+                SettingsUIManager.Instance?.IsOpen == true)
+            {
+                _spectatorClick.Cancel();
+                return;
+            }
+
+            Vector3 pointer = Input.mousePosition;
+            _spectatorClick.Update(Input.GetMouseButtonDown(1), Input.GetMouseButton(1),
+                Input.GetMouseButtonUp(1), pointer.x, pointer.y, true);
+            if (_spectatorClick.WasClickReleased)
+            {
+                CycleObservedAlly();
+            }
+        }
+
+        /// <summary>
+        /// 生存する味方AIをUnit ID順に巡回し、末尾から先頭へ戻ります。
+        /// </summary>
+        private void CycleObservedAlly()
+        {
+            if (_localUnit == null)
+            {
+                return;
+            }
+
+            UnitBehavior first = null;
+            UnitBehavior next = null;
+            foreach (UnitBehavior candidate in _units.Values)
+            {
+                if (!IsEligibleAlliedAi(candidate, _localUnit))
+                {
+                    continue;
+                }
+
+                if (first == null || candidate.PlayerId < first.PlayerId)
+                {
+                    first = candidate;
+                }
+
+                if (candidate.PlayerId > _localUnit.PlayerId &&
+                    (next == null || candidate.PlayerId < next.PlayerId))
+                {
+                    next = candidate;
+                }
+            }
+
+            UnitBehavior observedUnit = next != null ? next : first;
+            if (observedUnit != null)
+            {
+                SetLocalUnit(observedUnit);
+                observedUnit.RefreshControlledHud();
+            }
+        }
+
+        /// <summary>
+        /// 切り替え先にできる生存中の同チームAIを判定します。
+        /// </summary>
+        private bool IsEligibleAlliedAi(UnitBehavior candidate, UnitBehavior current)
+        {
+            if (candidate == null || candidate == current || !candidate.isActiveAndEnabled ||
+                candidate.GetTeamId() != current.GetTeamId() ||
+                candidate.GetUnitStatus()?.IsAlive != true || !IsAIControlledUnit(candidate.PlayerId))
+            {
+                return false;
+            }
+
+            MicroUnitBehavior micro = candidate.GetMicroUnitBehavior();
+            return micro != null && !micro.IsDead;
         }
 
         /// <summary>
@@ -1488,11 +1615,7 @@ namespace PranaTactics.Unit
 
             foreach (UnitBehavior candidate in _units.Values)
             {
-                if (candidate != null && candidate.isActiveAndEnabled && candidate != defeated &&
-                    candidate.GetTeamId() == defeated.GetTeamId() &&
-                    candidate.GetUnitStatus() != null && candidate.GetUnitStatus().IsAlive &&
-                    candidate.GetMicroUnitBehavior() != null && !candidate.GetMicroUnitBehavior().IsDead &&
-                    IsAIControlledUnit(candidate.PlayerId))
+                if (IsEligibleAlliedAi(candidate, defeated))
                 {
                     candidates.Add(candidate);
                 }
@@ -1505,8 +1628,13 @@ namespace PranaTactics.Unit
 
             UnitBehavior successor = candidates[UnityEngine.Random.Range(0, candidates.Count)];
 
-            DisableAI(successor.PlayerId);
-            successor.GetMicroUnitBehavior().ReleaseControlInput();
+            if (!IsAiSpectatorMode)
+            {
+                DisableAI(successor.PlayerId);
+                successor.GetUnitStatus().RestorePlayerCombatStats();
+                successor.GetMicroUnitBehavior().ReleaseControlInput();
+            }
+
             SetLocalUnit(successor);
             successor.RefreshControlledHud();
 

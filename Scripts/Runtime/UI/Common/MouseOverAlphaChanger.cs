@@ -67,7 +67,10 @@ namespace PranaTactics.UI.Interaction
         /// <remarks>
         /// 非アクティブな子オブジェクトも保存対象に含まれます。
         /// </remarks>
-        public void CaptureOriginalAlphaValues()
+        /// <param name="excludedGraphic">
+        /// 見た目を変えず入力にだけ使用する画像など、ホバー時に変更しないグラフィックです。
+        /// </param>
+        public void CaptureOriginalAlphaValues(Graphic excludedGraphic = null)
         {
             _graphicAlphaStates.Clear();
 
@@ -77,7 +80,7 @@ namespace PranaTactics.UI.Interaction
 
             foreach (Graphic graphic in graphics)
             {
-                if (graphic == null)
+                if (graphic == null || graphic == excludedGraphic)
                 {
                     continue;
                 }

@@ -10,7 +10,7 @@ namespace PranaTactics.Pranam
         fileName = "SniperPranamData",
         menuName = "Prana Tactics/Pranam/Sniper Pranam Data",
         order = 4)]
-    public sealed class SniperPranamData : PranamData, IHitSlowdownPranamData
+    public sealed class SniperPranamData : AttackPranamData, IHitSlowdownPranamData
     {
         /// <summary>
         /// ユニットへの命中時に適用する移動速度の減速率です。
@@ -40,9 +40,10 @@ namespace PranaTactics.Pranam
         private float _angle;
 
         /// <summary>
-        /// 攻撃可能距離または攻撃範囲の直径です。
+        /// 原点からの攻撃可能距離を表すマス数です。
         /// </summary>
         [Min(0.0f)]
+        [Tooltip("射程をマス数で指定します。小数も使用できます。実距離はボードの配置間隔から計算します。")]
         [SerializeField]
         private float _diameter;
 
@@ -53,6 +54,14 @@ namespace PranaTactics.Pranam
         [Min(0.0f)]
         [SerializeField]
         private float _attackPower;
+
+        /// <summary>
+        /// シールドとの接触で消費する弾の初期耐久力です。
+        /// </summary>
+        [Min(-1.0f)]
+        [Tooltip("弾の耐久力です。-1の場合は未設定として攻撃力を初期値に使います。")]
+        [SerializeField]
+        private float _bulletDurability = -1.0f;
 
         /// <summary>
         /// 発射された弾の移動速度です。
@@ -114,6 +123,8 @@ namespace PranaTactics.Pranam
                 return _attackPower;
             }
         }
+
+        public float BulletDurability => _bulletDurability >= 0.0f ? _bulletDurability : Mathf.Max(0.0f, _attackPower);
 
         public float BulletSpeed
         {

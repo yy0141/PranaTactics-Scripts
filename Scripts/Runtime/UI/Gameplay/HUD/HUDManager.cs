@@ -4,10 +4,7 @@ using UnityEngine;
 using UnityEngine.Serialization;
 using UnityEngine.UI;
 
-using PranaTactics.Board;
 using PranaTactics.GameFlow;
-using PranaTactics.Match;
-using PranaTactics.Match.Phases;
 using PranaTactics.UI.Screens;
 using PranaTactics.Unit;
 
@@ -18,23 +15,17 @@ namespace PranaTactics.UI.Gameplay
     /// Pranamスロットおよびミニマップ表示を管理します。
     /// </summary>
     /// <remarks>
-    /// <para>現在のフェーズの残り秒数です。タイマー未設定時は0を返します。</para>
-    /// <para>HUDManagerのシーン内インスタンスを取得します。</para>
-    /// <para>タイマーが終了したときに発生します。</para>
-    /// <para>タイマーが終了したときに発生します。
-    ///
-    ///
-    /// 既存コードとの互換性維持用です。
-    /// 新しいコードではTimeEndedを使用してください。</para>
+    /// タイマーとゲームデータへの接続をPresenterとサービスへ委譲し、描画参照を保持します。
     /// </remarks>
     [DefaultExecutionOrder(-100)]
     [DisallowMultipleComponent]
     public sealed class HUDManager : MonoBehaviour
     {
         /// <summary>
-        /// フェーズの残り時間を管理するタイマーです。
+        /// フェーズの残り時間と終了通知を管理します。
         /// </summary>
-        private MatchTimer _timer;
+        private UiCountdownPresenter _countdown;
+        private HudPresentationService _world;
 
         /// <summary>
         /// 残り時間の円周ゲージです。
@@ -42,12 +33,7 @@ namespace PranaTactics.UI.Gameplay
         [SerializeField]
         private TacticalHudGraphic _timerRing;
 
-        /// <summary>
-        /// フェーズ開始時の制限時間です。
-        /// </summary>
-        private float _timerDuration;
-
-        public float PhaseRemainingSeconds => _timer != null ? _timer.RemainingSeconds : 0.0f;
+        public float PhaseRemainingSeconds => _countdown?.RemainingSeconds ?? 0.0f;
 
         /// <summary>
         /// MainのPranamスロットUI一覧です。
@@ -109,6 +95,10 @@ namespace PranaTactics.UI.Gameplay
         [SerializeField]
         private GameObject _miniMapRoot;
 
+#if UNITY_EDITOR || PRANAM_CAPTURE
+        public GameObject CaptureMiniMapRoot => _miniMapRoot;
+#endif
+
         /// <summary>
         /// ミニマップのRenderTextureを表示するRawImageです。
         /// </summary>
@@ -165,6 +155,9 @@ namespace PranaTactics.UI.Gameplay
             }
 
             Instance = this;
+            _world = new HudPresentationService(this);
+            _countdown = new UiCountdownPresenter(RenderTimer,
+                ended => GameFlowManager.Instance?.SetTimeEnded(ended), () => TimeEnded?.Invoke());
             ResolveMiniMapRawImage();
             AddMacroVisibility(_healthGauge);
             AddMacroVisibility(_proactivenessText);
@@ -186,13 +179,7 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         private void Update()
         {
-            if (_timer == null)
-            {
-                return;
-            }
-
-            _timer.Tick(Time.deltaTime);
-            UpdateTimerText();
+            _countdown?.Tick(Time.deltaTime);
         }
 
         /// <summary>
@@ -205,17 +192,16 @@ namespace PranaTactics.UI.Gameplay
         /// </remarks>
         private void LateUpdate()
         {
-            UnitBehavior unit = UnitManager.Instance != null ? UnitManager.Instance.LocalUnit : null;
-            UnitStatus status = unit != null ? unit.GetUnitStatus() : null;
-
-            if (_healthGauge == null || status == null)
+            if (Instance != this || _world == null)
             {
-                _healthDisplayUnit = null;
-
                 return;
             }
 
-            float rate = status.MaxHealth > 0.0f ? Mathf.Clamp01(status.CurrentHealth / status.MaxHealth) : 0.0f;
+            if (_healthGauge == null || !_world.TryReadHealth(out UnitBehavior unit, out float rate))
+            {
+                _healthDisplayUnit = null;
+                return;
+            }
 
             if (_healthDisplayUnit != unit || !Mathf.Approximately(_healthGauge.CurrentRate, rate))
             {
@@ -230,7 +216,7 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         private void OnDestroy()
         {
-            UnsubscribeTimer();
+            _countdown?.Stop();
 
             if (Instance == this)
             {
@@ -247,20 +233,7 @@ namespace PranaTactics.UI.Gameplay
         /// </param>
         public void SetTimer(int durationSeconds)
         {
-            UnsubscribeTimer();
-            GameFlowManager gameFlowManager = GameFlowManager.Instance;
-
-            if (gameFlowManager != null)
-            {
-                gameFlowManager.SetTimeEnded(false);
-            }
-
-            int validDuration = Mathf.Max(0, durationSeconds);
-
-            _timerDuration = validDuration;
-            _timer = new MatchTimer(validDuration);
-            _timer.TimeEnded += HandleTimerEnded;
-            UpdateTimerText();
+            _countdown.Set(durationSeconds);
         }
 
         /// <summary>
@@ -268,7 +241,7 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         public void StopTimer()
         {
-            UnsubscribeTimer();
+            _countdown?.Stop();
         }
 
         /// <summary>
@@ -528,61 +501,17 @@ namespace PranaTactics.UI.Gameplay
         public void SetMapMode(bool enable)
         {
             EnableGUI(!enable);
-            SetMapCameraActive(enable);
-            SwitchCurrentUnitCamera(!enable);
+            _world.SetMapCameraActive(enable);
+            _world.SwitchCurrentUnitCamera(!enable);
         }
 
         /// <summary>
-        /// タイマーの残り時間表示を更新します。
+        /// Presenterが決定した時間と円周ゲージを描画します。
         /// </summary>
-        private void UpdateTimerText()
+        private void RenderTimer(string time, float ratio)
         {
-            _timerRing?.SetFill(_timer != null && _timerDuration > 0.0f
-                ? _timer.RemainingSeconds / _timerDuration : 0.0f);
-
-            if (_timer == null || _timerText == null)
-            {
-                return;
-            }
-
-            _timerText.SetText(_timer.RemainingTime.ToString());
-        }
-
-        /// <summary>
-        /// タイマー終了通知を処理します。
-        /// </summary>
-        private void HandleTimerEnded()
-        {
-            if (_timer != null)
-            {
-                _timer.TimeEnded -= HandleTimerEnded;
-                _timer = null;
-            }
-
-            _timerRing?.SetFill(0.0f);
-            _timerText?.SetText("0");
-            GameFlowManager gameFlowManager = GameFlowManager.Instance;
-
-            if (gameFlowManager != null)
-            {
-                gameFlowManager.SetTimeEnded(true);
-            }
-
-            TimeEnded?.Invoke();
-        }
-
-        /// <summary>
-        /// 現在のタイマーからイベント購読を解除します。
-        /// </summary>
-        private void UnsubscribeTimer()
-        {
-            if (_timer == null)
-            {
-                return;
-            }
-
-            _timer.TimeEnded -= HandleTimerEnded;
-            _timer = null;
+            _timerRing?.SetFill(ratio);
+            _timerText?.SetText(time);
         }
 
         /// <summary>
@@ -619,69 +548,6 @@ namespace PranaTactics.UI.Gameplay
                     $" Path={GetHierarchyPath(_miniMapRawImage.transform)}",
                     this);
             }
-        }
-
-        /// <summary>
-        /// ミニマップ用カメラオブジェクトの表示状態を変更します。
-        /// </summary>
-        /// <param name="isActive">
-        /// カメラを有効にする場合は<c>true</c>です。
-        /// </param>
-        private void SetMapCameraActive(bool isActive)
-        {
-            BoardManager boardManager = BoardManager.Instance;
-
-            if (boardManager == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(HUDManager)}: " + $"{nameof(BoardManager)}が存在しないため、" +
-                    "マップカメラを切り替えられません。",
-                    this);
-
-                return;
-            }
-
-            GameObject mapCameraObject = boardManager.GetMinimapCameraObject();
-
-            if (mapCameraObject == null)
-            {
-                Debug.LogWarning($"{nameof(HUDManager)}: " + "ミニマップカメラのオブジェクトを取得できません。", this);
-
-                return;
-            }
-
-            SetActiveIfNeeded(mapCameraObject, isActive);
-        }
-
-        /// <summary>
-        /// 現在のフェーズに対応するユニットカメラを切り替えます。
-        /// </summary>
-        /// <param name="enable">
-        /// ユニットカメラを有効にする場合は<c>true</c>です。
-        /// </param>
-        private void SwitchCurrentUnitCamera(bool enable)
-        {
-            MatchPhaseManager phaseManager = MatchPhaseManager.Instance;
-            UnitManager unitManager = UnitManager.Instance;
-
-            if (phaseManager == null || unitManager == null)
-            {
-                return;
-            }
-
-            switch (phaseManager.CurrentPhase)
-            {
-                case MatchPhase.Macro:
-                    unitManager.LocalMacroUnitBehavior?.SwitchCamera(enable);
-                    break;
-                case MatchPhase.Micro:
-                case MatchPhase.MicroTransition:
-                case MatchPhase.MacroTransition:
-                    unitManager.LocalMicroUnitBehavior?.SwitchCamera(enable);
-                    break;
-            }
-
-            unitManager.LocalTacticalMapUnitBehavior?.SwitchCamera(enable);
         }
 
         /// <summary>

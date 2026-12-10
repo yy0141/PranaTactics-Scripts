@@ -102,6 +102,7 @@ namespace PranaTactics.Editor
                 Render(camera, target, pixels);
                 Require(MeasureRuns(pixels, 256).Count == 2, "再有効化した輪郭を表示");
                 report.Add("PASS enable/disable lifecycle");
+                ValidateSilhouette(camera, target, pixels, outline, occluder, report);
                 GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(
                     "Assets/Prefabs/Board/Space0.prefab");
 
@@ -149,6 +150,63 @@ namespace PranaTactics.Editor
                 UnityEngine.Object.DestroyImmediate(target);
                 UnityEngine.Object.DestroyImmediate(pixels);
                 File.WriteAllLines("Temp/OutlineRenderingValidation.txt", report);
+            }
+        }
+
+        /// <summary>
+        /// 遠近での半透明塗り、遮蔽、解除およびターゲット枠との共存を検証します。
+        /// </summary>
+        private static void ValidateSilhouette(
+            Camera camera,
+            RenderTexture target,
+            Texture2D pixels,
+            Outline outline,
+            GameObject occluder,
+            List<string> report)
+        {
+            try
+            {
+                camera.orthographic = false;
+                outline.SilhouetteOpacity = 0.25f;
+
+                foreach (float distance in new[] { 4.0f, 24.0f })
+                {
+                    camera.transform.position = new Vector3(0.0f, 0.0f, -distance);
+                    Render(camera, target, pixels);
+                    Color center = pixels.GetPixel(256, 256);
+
+                    Require(center.r > 0.2f && center.r < 0.65f &&
+                        center.g < 0.05f && center.b < 0.05f,
+                        $"距離{distance}で薄い赤のシルエット: {center}");
+                    Require(MeasureRuns(pixels, 256).Count >= 1,
+                        $"距離{distance}で輪郭を維持");
+                }
+
+                File.WriteAllBytes("Temp/OutlineSilhouetteFar.png", pixels.EncodeToPNG());
+                occluder.SetActive(true);
+                Render(camera, target, pixels);
+                Require(pixels.GetPixel(256, 256).r < 0.05f,
+                    "可視部分用シルエットは遮蔽物を透過しない");
+                occluder.SetActive(false);
+                outline.SetTargetHighlight(true, Color.green, 4.0f);
+                outline.enabled = false;
+                Render(camera, target, pixels);
+                Require(pixels.GetPixel(256, 256).maxColorComponent < 0.05f,
+                    "ターゲット枠のみ有効な場合はシルエットを表示しない");
+                outline.SetTargetHighlight(false, Color.clear, 0.0f);
+                outline.enabled = true;
+                outline.SilhouetteOpacity = 0.0f;
+                Render(camera, target, pixels);
+                Require(pixels.GetPixel(256, 256).r < 0.05f,
+                    "シルエット解除後は輪郭のみを表示");
+                report.Add("PASS translucent silhouette at near/far distances, occlusion and lifecycle");
+            }
+            finally
+            {
+                outline.SetTargetHighlight(false, Color.clear, 0.0f);
+                outline.enabled = true;
+                outline.SilhouetteOpacity = 0.0f;
+                occluder.SetActive(false);
             }
         }
 

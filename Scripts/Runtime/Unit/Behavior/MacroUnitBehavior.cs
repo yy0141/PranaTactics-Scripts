@@ -118,6 +118,11 @@ namespace PranaTactics.Unit
 
         private bool _routeUsesActionPoint;
 
+        /// <summary>
+        /// 経路探索を作成したときの装備と残量による登坂上限です。
+        /// </summary>
+        private int _routeClimbLimit;
+
         private Vector2Int? _hoverCoordinate;
 
         private Vector2Int[] _hoverPath = Array.Empty<Vector2Int>();
@@ -182,6 +187,7 @@ namespace PranaTactics.Unit
         }
 
         public bool CanEditPath => Time.frameCount != _planningInputBlockedFrame &&
+            UnitManager.Instance?.IsAiSpectatorMode != true &&
             _isMacroPhaseInitialized && IsLocalPlayerUnit() &&
             _unitStatus != null && !_unitStatus.IsDead && !_unitStatus.IsMovable &&
             !_hasSelectedCoordinate && !_hasMoveTarget && !_isMoveRequestPending && !_isPathEditPending &&
@@ -360,7 +366,7 @@ namespace PranaTactics.Unit
         {
             get
             {
-                return _maxStepHeight;
+                return _unitBehavior != null ? _unitBehavior.MaximumClimbStep : _maxStepHeight;
             }
         }
 
@@ -683,7 +689,8 @@ namespace PranaTactics.Unit
                     isLocalPlayerUnit);
             }
 
-            if (isLocalPlayerUnit && MatchPhaseManager.Instance.MacroPlanning?.IsLocalConfirmed == true)
+            if (isLocalPlayerUnit && UnitManager.Instance?.IsAiSpectatorMode != true &&
+                MatchPhaseManager.Instance.MacroPlanning?.IsLocalConfirmed == true)
             {
                 ClearRoutePreview();
 
@@ -818,7 +825,7 @@ namespace PranaTactics.Unit
             _pathHistory.Reset(_currentCoordinate, _unitStatus.Proactiveness);
             _pathPlayback.Clear();
 
-            if (isLocalPlayerUnit)
+            if (isLocalPlayerUnit && UnitManager.Instance?.IsAiSpectatorMode != true)
             {
                 _routeBoard = new AiBoardAdapter();
                 AiWorldStateProvider world = SoloAiDirector.EnsureExists().WorldState;
@@ -1025,6 +1032,7 @@ namespace PranaTactics.Unit
             if (!CanEditPath || _routeSearch == null || !_routeSearch.IsComplete || _isRouteDirty ||
                 _routeBalance != _unitStatus.Proactiveness || _routeMoveCost != _unitStatus.MoveProactivenessCost ||
                 _routeUsesActionPoint != (GameRuleManager.Instance?.CurrentRule?.UseActionPoint == true) ||
+                _routeClimbLimit != MaxStepHeight ||
                 MatchPhaseManager.Instance.MacroPlanning.IsPlanningConfirmationOpen ||
                 (SettingsUIManager.Instance != null && SettingsUIManager.Instance.IsOpen) ||
                 !PranaTactics.Tutorial.TutorialSession.AllowsPlanningTarget(this, destination))
@@ -1053,10 +1061,11 @@ namespace PranaTactics.Unit
         private void UpdateRouteSearch()
         {
             bool usesActionPoint = GameRuleManager.Instance?.CurrentRule?.UseActionPoint == true;
+            int maximumClimb = MaxStepHeight;
 
             if (_routeBalance != _unitStatus.Proactiveness ||
                 _routeMoveCost != _unitStatus.MoveProactivenessCost ||
-                _routeUsesActionPoint != usesActionPoint)
+                _routeUsesActionPoint != usesActionPoint || _routeClimbLimit != maximumClimb)
             {
                 InvalidateRouteSearch();
             }
@@ -1066,6 +1075,7 @@ namespace PranaTactics.Unit
                 _routeBalance = _unitStatus.Proactiveness;
                 _routeMoveCost = _unitStatus.MoveProactivenessCost;
                 _routeUsesActionPoint = usesActionPoint;
+                _routeClimbLimit = maximumClimb;
                 int maximumSteps = usesActionPoint && _routeMoveCost > 0
                     ? Math.Max(0, _routeBalance / _routeMoveCost) : int.MaxValue;
 
@@ -1075,7 +1085,7 @@ namespace PranaTactics.Unit
                 }
 
                 _routeSearch = new MacroRouteSearch(c => _routeBoard.GetNeighbors(c),
-                    (from, to) => _routeBoard.CanStep(from, to, _maxStepHeight),
+                    (from, to) => _routeBoard.CanStep(from, to, maximumClimb),
                     c => IsMacroAssistEnabled ? _routeDanger.Evaluate(c) : 0);
                 MacroRoutePolicy policy = IsMacroAssistEnabled ? RoutePolicy : MacroRoutePolicy.Shortest;
 
@@ -1503,7 +1513,7 @@ namespace PranaTactics.Unit
 
             return heightDifference <= 0 ||
                 heightDifference <=
-                _maxStepHeight;
+                MaxStepHeight;
         }
 
         /// <summary>

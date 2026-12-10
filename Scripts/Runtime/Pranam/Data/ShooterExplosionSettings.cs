@@ -57,6 +57,15 @@ namespace PranaTactics.Pranam
         private Color _flashColor = new Color(2.0f, 1.65f, 0.3f, 1.0f);
 
         /// <summary>
+        /// 爆心の炎と閃光の描画サイズを調整する倍率です。
+        /// </summary>
+        [Tooltip("爆心の炎と閃光の描画サイズ。1が標準サイズです。")]
+        [Range(0.1f, 4.0f)]
+        [SerializeField]
+        [JsonProperty]
+        private float _fireSizeMultiplier = 1.0f;
+
+        /// <summary>
         /// 火球が冷めた後に残る煙の色です。
         /// </summary>
         [SerializeField]
@@ -110,6 +119,22 @@ namespace PranaTactics.Pranam
         [JsonProperty]
         private float _smokeIrregularity = 0.65f;
 
+        /// <summary>
+        /// 基準の36粒子に対する煙の粒子数の倍率です。色と透明度には影響しません。
+        /// </summary>
+        [Range(0.0f, 4.0f)]
+        [SerializeField]
+        [JsonProperty]
+        private float _smokeDensity = 1.0f;
+
+        /// <summary>
+        /// 煙の最終的な描画範囲の上限を、攻撃半径に対する倍率で指定します。
+        /// </summary>
+        [Range(0.1f, 8.0f)]
+        [SerializeField]
+        [JsonProperty]
+        private float _smokeExpansionMultiplier = 2.8f;
+
         [JsonProperty]
         private float ColorR { get => _vfxColor.r; set => _vfxColor.r = value; }
 
@@ -152,6 +177,8 @@ namespace PranaTactics.Pranam
         public Color VfxColor => _vfxColor;
         public float VfxDuration => Mathf.Max(0.05f, _vfxDuration);
         public Color FlashColor => _flashColor;
+        public float FireSizeMultiplier => float.IsFinite(_fireSizeMultiplier)
+            ? Mathf.Clamp(_fireSizeMultiplier, 0.1f, 4.0f) : 1.0f;
         public Color SmokeColor => _smokeColor;
         public float SmokeDuration => Mathf.Max(0.05f, _smokeDuration);
         public float SmokeStartDelay => Mathf.Max(0.0f, _smokeStartDelay);
@@ -159,6 +186,10 @@ namespace PranaTactics.Pranam
         public float SmokeFadeInDuration => Mathf.Max(0.05f, _smokeFadeInDuration);
         public float SmokeFadeOutDuration => Mathf.Max(0.05f, _smokeFadeOutDuration);
         public float SmokeIrregularity => Mathf.Clamp01(_smokeIrregularity);
+        public float SmokeDensity => float.IsNaN(_smokeDensity) || float.IsInfinity(_smokeDensity)
+            ? 1.0f : Mathf.Clamp(_smokeDensity, 0.0f, 4.0f);
+        public float SmokeExpansionMultiplier => float.IsNaN(_smokeExpansionMultiplier) || float.IsInfinity(_smokeExpansionMultiplier)
+            ? 2.8f : Mathf.Clamp(_smokeExpansionMultiplier, 0.1f, 8.0f);
         public float VfxLifetime => Mathf.Max(VfxDuration, SmokeStartDelay + SmokeTransitionDuration) + SmokeDuration;
 
         /// <summary>

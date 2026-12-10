@@ -83,6 +83,70 @@ namespace PranaTactics.Unit
         }
 
         /// <summary>
+        /// 共有戦闘補助のため、操作権限やローカルの身体非表示に依存せず視認を照会します。
+        /// </summary>
+        /// <remarks>
+        /// 視認一覧やネットワーク状態は変更しません。
+        /// プレイヤーには実際の画角と遮蔽、AIにはセンサー範囲と遮蔽を使用します。
+        /// </remarks>
+        internal bool CanObserveForOperator(MicroUnitBehavior target)
+        {
+            CacheComponents();
+            if (!isActiveAndEnabled || _sensorCamera == null || _ownerUnitBehavior == null ||
+                _ownerUnitBehavior.GetUnitStatus() == null || !_ownerUnitBehavior.GetUnitStatus().IsAlive ||
+                !IsEnemyUnit(target))
+            {
+                return false;
+            }
+            if (IsAiObserver())
+            {
+                return IsTargetVisibleToAi(target);
+            }
+            if (UnitManager.Instance != null && UnitManager.Instance.CanExecuteUnitLogic(_ownerUnitBehavior.PlayerId()))
+            {
+                return CanSeeUnitNow(target);
+            }
+            GameObject model = target.GetModel();
+            if (model == null)
+            {
+                return false;
+            }
+            GeometryUtility.CalculateFrustumPlanes(_sensorCamera, _frustumPlanes);
+            model.GetComponentsInChildren(true, _renderers);
+            foreach (Renderer renderer in _renderers)
+            {
+                if (renderer == null || (!(renderer is MeshRenderer) && !(renderer is SkinnedMeshRenderer)) ||
+                    !GeometryUtility.TestPlanesAABB(_frustumPlanes, renderer.bounds))
+                {
+                    continue;
+                }
+                CameraVisibilitySamples.Collect(renderer.bounds, _frustumPlanes, _samples);
+                foreach (Vector3 point in _samples)
+                {
+                    if (IsVisibilitySampleValid(target, point))
+                    {
+                        return true;
+                    }
+                }
+                if (HasVisibleViewportIntersection(target, renderer.bounds))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 最後の観測から推定した地点が、現在のプレイヤーの画角と視線で見えるか調べます。
+        /// </summary>
+        internal bool CanObservePositionForOperator(Vector3 position)
+        {
+            CacheComponents();
+            return _sensorCamera != null && _ownerUnitBehavior != null &&
+                IsVisibilitySampleValid(null, position);
+        }
+
+        /// <summary>
         /// AIには一定間隔で確認した視認結果、プレイヤーには現在の画角での視認結果を返します。
         /// </summary>
         /// <remarks>
@@ -106,6 +170,130 @@ namespace PranaTactics.Unit
             GeometryUtility.CalculateFrustumPlanes(_sensorCamera, _frustumPlanes);
 
             return IsTargetVisible(target);
+        }
+
+        /// <summary>
+        /// 身体の指定割合以上が見えている場合に、露出部分の中心を攻撃の照準点として返します。
+        /// </summary>
+        /// <remarks>
+        /// 身体のBoundsを32点で近似します。画角外の点も分母へ含め、画面端の一部だけでは成立させません。
+        /// AIは描画状態と画角を使わず、同じ身体範囲への遮蔽で判定します。
+        /// </remarks>
+        public bool TryGetVisibleBodyPoint(MicroUnitBehavior target, float minimumFraction, out Vector3 aimPoint)
+        {
+            aimPoint = default;
+            CacheComponents();
+            if (!CanEvaluateVisibility() || !IsEnemyUnit(target))
+            {
+                return false;
+            }
+
+            bool isAi = IsAiObserver();
+            if (isAi && !IsWithinSensor(target))
+            {
+                return false;
+            }
+
+            GameObject model = target.GetModel();
+            if (model == null || !model.activeInHierarchy)
+            {
+                return false;
+            }
+
+            model.GetComponentsInChildren(false, _renderers);
+            Bounds bounds = default;
+            bool hasBounds = false;
+            foreach (Renderer renderer in _renderers)
+            {
+                if (renderer == null || (!(renderer is MeshRenderer) && !(renderer is SkinnedMeshRenderer)) ||
+                    (!isAi && (!renderer.enabled || renderer.forceRenderingOff ||
+                        (_sensorCamera.cullingMask & (1 << renderer.gameObject.layer)) == 0)))
+                {
+                    continue;
+                }
+
+                if (hasBounds)
+                {
+                    bounds.Encapsulate(renderer.bounds);
+                }
+                else
+                {
+                    bounds = renderer.bounds;
+                    hasBounds = true;
+                }
+            }
+
+            if (!hasBounds || bounds.size.y <= Mathf.Epsilon)
+            {
+                return false;
+            }
+
+            Vector3 origin = _sensorCamera.transform.position;
+            BodyVisibilitySamples.Collect(bounds, origin, _samples);
+            int visibleCount = 0;
+            Vector3 visibleSum = Vector3.zero;
+            foreach (Vector3 point in _samples)
+            {
+                if (isAi ? HasUnblockedAiSight(origin, point, target) : IsVisibilitySampleValid(target, point))
+                {
+                    visibleCount++;
+                    visibleSum += point;
+                }
+            }
+
+            if (!BodyVisibilitySamples.HasRequiredVisibility(visibleCount, minimumFraction))
+            {
+                return false;
+            }
+
+            aimPoint = visibleSum / visibleCount;
+            return true;
+        }
+
+        /// <summary>
+        /// 指定位置に身体サイズ相当のUnitが存在すると仮定し、画角またはAIセンサーと遮蔽を確認します。
+        /// </summary>
+        /// <remarks>
+        /// 実際のUnit、RendererやColliderは生成しません。デコイを見破る際の仮想視認に使用します。
+        /// </remarks>
+        public bool CanSeeUnitAt(Vector3 feetPosition, Vector3 bodySize, Vector3 bodyCenterOffset)
+        {
+            CacheComponents();
+            if (!CanEvaluateVisibility() || bodySize.x <= 0.0f || bodySize.y <= 0.0f || bodySize.z <= 0.0f)
+            {
+                return false;
+            }
+            Vector3 torso = feetPosition + bodyCenterOffset;
+            if (IsAiObserver())
+            {
+                if (_sensorCollider == null || !_sensorCollider.enabled)
+                {
+                    return false;
+                }
+                Vector3 center = _sensorCollider.transform.TransformPoint(_sensorCollider.center);
+                float radius = GetSensorRadius();
+                if ((feetPosition - center).sqrMagnitude > radius * radius)
+                {
+                    return false;
+                }
+                return HasUnblockedAiSight(_sensorCamera.transform.position, torso, null) ||
+                    HasUnblockedAiSight(_sensorCamera.transform.position, torso + Vector3.up * (bodySize.y * 0.5f), null);
+            }
+            GeometryUtility.CalculateFrustumPlanes(_sensorCamera, _frustumPlanes);
+            var bounds = new Bounds(torso, bodySize);
+            if (!GeometryUtility.TestPlanesAABB(_frustumPlanes, bounds))
+            {
+                return false;
+            }
+            CameraVisibilitySamples.Collect(bounds, _frustumPlanes, _samples);
+            foreach (Vector3 sample in _samples)
+            {
+                if (IsVisibilitySampleValid(null, sample))
+                {
+                    return true;
+                }
+            }
+            return HasVisibleViewportIntersection(null, bounds);
         }
 
         /// <summary>
@@ -443,7 +631,7 @@ namespace PranaTactics.Unit
             MicroUnitBehavior target)
         {
             UnitBehavior ownerUnit = _ownerUnitBehavior.GetUnitBehavior();
-            UnitBehavior targetUnit = target.GetUnitBehavior();
+            UnitBehavior targetUnit = target != null ? target.GetUnitBehavior() : null;
             RaycastHit[] hits = Physics.RaycastAll(
                 origin,
                 direction,

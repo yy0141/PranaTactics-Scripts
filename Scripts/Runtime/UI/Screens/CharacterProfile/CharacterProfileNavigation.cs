@@ -46,7 +46,7 @@ namespace PranaTactics.UI.Screens.CharacterProfile
         private IEnumerator LoadProfile()
         {
             _isLoading = true;
-            AsyncOperation operation = SceneManager.LoadSceneAsync(k_SceneName, LoadSceneMode.Additive);
+            AsyncOperation operation = UiSceneNavigation.LoadAdditive(k_SceneName);
 
             if (operation != null)
             {
@@ -55,7 +55,7 @@ namespace PranaTactics.UI.Screens.CharacterProfile
 
                 if (profile.IsValid() && profile.isLoaded)
                 {
-                    SceneManager.SetActiveScene(profile);
+                    UiSceneNavigation.Activate(profile);
 
                     if (EventSystem.current != null)
                     {

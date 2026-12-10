@@ -31,6 +31,7 @@ namespace PranaTactics.GameFlow.States
             if (isSoloPlay)
             {
                 gameFlowManager.ReloadSoloBattleConfiguration();
+                gameFlowManager.SetGameplayState(true);
                 SceneManager.LoadScene(k_GameplaySceneName, LoadSceneMode.Single);
 
                 return;

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 using PranaTactics.Unit;
@@ -39,6 +40,19 @@ namespace PranaTactics.Pranam.Targeting
             IReadOnlyList<AttackTargetCandidate> candidates,
             ICollection<UnitBehavior> selectedTargets)
         {
+            UnitBehavior nearest = SelectNearest(candidates);
+            if (nearest != null)
+            {
+                selectedTargets.Add(nearest);
+            }
+        }
+
+        /// <summary>
+        /// 任意の射撃条件を満たす最寄りの対象を取得します。
+        /// </summary>
+        internal static UnitBehavior SelectNearest(IReadOnlyList<AttackTargetCandidate> candidates,
+            Predicate<UnitBehavior> canAttack = null)
+        {
             UnitBehavior nearest = null;
             float minimumSquaredDistance = float.MaxValue;
 
@@ -51,14 +65,16 @@ namespace PranaTactics.Pranam.Targeting
                     continue;
                 }
 
+                if (canAttack?.Invoke(candidate.Unit) == false)
+                {
+                    continue;
+                }
+
                 nearest = candidate.Unit;
                 minimumSquaredDistance = candidate.SquaredDistance;
             }
 
-            if (nearest != null)
-            {
-                selectedTargets.Add(nearest);
-            }
+            return nearest;
         }
     }
 }

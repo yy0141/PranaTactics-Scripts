@@ -110,7 +110,7 @@ namespace PranaTactics.UI.Navigation
                     return GameFlowManager.Instance != null &&
                         GameFlowManager.Instance.GameModeId == PranaTactics.Match.Modes.GameModeRegistry.k_DefaultModeId
                         ? new SoloStageSelectState()
-                        : new Solo_CharacterSelectState();
+                        : new GameplayState();
 
                 case GameStateType.InGame:
                     return new GameplayState();

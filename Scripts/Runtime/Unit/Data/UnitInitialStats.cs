@@ -42,13 +42,35 @@ namespace PranaTactics.Unit
         public int ActionPoint;
 
         /// <summary>
+        /// ソロAI用のHPと兵装の攻撃力・防御力の倍率を適用するかどうかです。
+        /// </summary>
+        public bool HasAiCombatMultipliers;
+
+        public float AiHealthMultiplier;
+        /// <summary>
+        /// 兵装の攻撃力と防御力に共通の倍率です。生成情報の互換性のため既存のフィールド名を使用します。
+        /// </summary>
+        public float AiAttackMultiplier;
+
+        /// <summary>
         /// 生成情報の指定値が有効かどうかを確認します。
         /// </summary>
         public bool IsValid()
         {
             return (!HasMoveSpeed || (MoveSpeed >= 0.0f && !float.IsNaN(MoveSpeed) && !float.IsInfinity(MoveSpeed))) &&
                 (!HasPranaCapacity || (PranaCapacity > 0.0f && !float.IsNaN(PranaCapacity) && !float.IsInfinity(PranaCapacity))) &&
-                (!HasActionPoint || ActionPoint >= 0);
+                (!HasActionPoint || ActionPoint >= 0) &&
+                (!HasAiCombatMultipliers ||
+                    (AiHealthMultiplier > 0.0f && IsFiniteNonNegative(AiHealthMultiplier) &&
+                    IsFiniteNonNegative(AiAttackMultiplier)));
+        }
+
+        /// <summary>
+        /// 0以上の有限値か確認します。
+        /// </summary>
+        private static bool IsFiniteNonNegative(float value)
+        {
+            return value >= 0.0f && !float.IsNaN(value) && !float.IsInfinity(value);
         }
     }
 }

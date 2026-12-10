@@ -18,7 +18,7 @@ namespace PranaTactics.Promo
     /// </summary>
     public sealed class PvGameplayCapture : MonoBehaviour
     {
-        private readonly PvGameplayUiVisibility _ui = new PvGameplayUiVisibility();
+        private readonly PvGameplayUiVisibility _ui = new PvGameplayUiVisibility(shouldPreserveScope: true);
 
         private MatchManager _match;
 
@@ -123,7 +123,7 @@ namespace PranaTactics.Promo
                 SoloCharacterSelectionContext.SetCharacter(_character);
                 await GameplayUiSceneLoader.EnsureLoadedAsync(destroyCancellationToken);
                 _match.enabled = true;
-                Debug.Log("PV通常試合: InGameと同じ操作・試合進行です。F6でUI表示、F5で操作キャラのマクロ経路補助を切り替えます。", this);
+                Debug.Log("PV通常試合: InGameと同じ操作・試合進行です。F3で全UI表示、F5で操作キャラのマクロ経路補助を切り替えます。", this);
             }
             catch (OperationCanceledException)
             {
@@ -195,9 +195,9 @@ namespace PranaTactics.Promo
             UnitManager.Instance?.LocalUnit?.GetMacroUnitBehavior()?.SetCaptureMacroAssistEnabled(
                 _isMacroAssistEnabled);
 
-            if (Input.GetKeyDown(KeyCode.F6))
+            if (Input.GetKeyDown(KeyCode.F3))
             {
-                _ui.SetVisible(!_ui.IsVisible);
+                _ui.ToggleAllUi();
             }
         }
 

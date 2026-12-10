@@ -201,7 +201,7 @@ namespace PranaTactics.Unit.Networking.Photon
 
             GameObject unitObject =
                 PhotonNetwork.Instantiate(
-                    prefabName,
+                    $"Model/{prefabName}",
                     Vector3.zero,
                     Quaternion.identity);
 

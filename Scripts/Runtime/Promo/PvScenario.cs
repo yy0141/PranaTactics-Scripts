@@ -26,6 +26,21 @@ namespace PranaTactics.Promo
         [JsonProperty(Required = Required.Always)]
         public PvCue[] Cues;
 
+        /// <summary>
+        /// 撮影装備の省略を許可し、指定時はスロット数と兵装名を検証します。
+        /// </summary>
+        private static void ValidatePranamSlots(string[] names)
+        {
+            if (names == null)
+            {
+                return;
+            }
+            if (names.Length == 0 || names.Length > 4 || Array.Exists(names, string.IsNullOrWhiteSpace))
+            {
+                throw new ArgumentException("Actors: MainPranams/SubPranamsには1～4個の兵装名を指定してください。");
+            }
+        }
+
         public static PvScenario Parse(string json)
         {
             var settings = new JsonSerializerSettings
@@ -51,6 +66,8 @@ namespace PranaTactics.Promo
                 {
                     throw new ArgumentException("Actors: Idの重複、Character、Team、Speedを確認してください。");
                 }
+                ValidatePranamSlots(actor.MainPranams);
+                ValidatePranamSlots(actor.SubPranams);
             }
 
             scenario.Duel?.Validate(ids);
@@ -235,6 +252,10 @@ namespace PranaTactics.Promo
         public string Id;
 
         public string Character;
+
+        public string[] MainPranams;
+
+        public string[] SubPranams;
 
         public int Team;
 

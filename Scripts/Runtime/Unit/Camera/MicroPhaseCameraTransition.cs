@@ -1,5 +1,7 @@
 using UnityEngine;
 
+using PranaTactics.Rendering;
+
 namespace PranaTactics.Unit
 {
     /// <summary>
@@ -20,6 +22,11 @@ namespace PranaTactics.Unit
         private readonly float _originalFarClip;
 
         private readonly bool _isAscending;
+
+        /// <summary>
+        /// 上昇・下降の進行度に合わせて背景を補間するコンポーネントです。
+        /// </summary>
+        private readonly GameplayCameraBackground _background;
 
         public MicroPhaseCameraTransition(UnitBehaviorBase macroUnit, MicroUnitBehavior microUnit,
     Transform fullMapCamera, bool isAscending = false)
@@ -46,7 +53,6 @@ namespace PranaTactics.Unit
                 cameraTransform.position.z);
             _startRotation = macroCamera != null ? macroCamera.transform.rotation : cameraTransform.rotation;
             _camera.farClipPlane = _originalFarClip + Mathf.Abs(startHeight - cameraTransform.position.y);
-            Apply(0.0f);
 
             if (macroUnit != null)
             {
@@ -54,10 +60,12 @@ namespace PranaTactics.Unit
             }
 
             microUnit.SwitchCamera(true);
+            _background = _camera.GetComponent<GameplayCameraBackground>();
+            Apply(0.0f);
         }
 
         /// <summary>
-        /// 正規化された進行度を使い、開始と終了で減速する位置・回転補間を適用します。
+        /// 正規化された進行度を使い、位置・回転と背景を滑らかに補間します。
         /// </summary>
         public void Apply(float progress)
         {
@@ -74,13 +82,15 @@ namespace PranaTactics.Unit
                 ? parent.rotation * _targetLocalRotation : _targetLocalRotation;
             float blend = Mathf.SmoothStep(0.0f, 1.0f, _isAscending ? 1.0f - progress : progress);
 
+            _background?.SetTacticalBlend(1.0f - blend);
+
             cameraTransform.SetPositionAndRotation(
                 Vector3.Lerp(_startPosition, targetPosition, blend),
                 Quaternion.Slerp(_startRotation, targetRotation, blend));
         }
 
         /// <summary>
-        /// 完了・中断のどちらでもFPSカメラのローカル姿勢と描画距離を復元します。
+        /// 完了・中断のどちらでもFPSカメラのローカル姿勢、描画距離と昼空を復元します。
         /// </summary>
         public void Restore()
         {
@@ -92,6 +102,7 @@ namespace PranaTactics.Unit
             _camera.transform.localPosition = _targetLocalPosition;
             _camera.transform.localRotation = _targetLocalRotation;
             _camera.farClipPlane = _originalFarClip;
+            _background?.RestoreView();
         }
     }
 }

@@ -1,11 +1,9 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
-using UnityEngine.EventSystems;
 
-using PranaTactics.Core;
 using PranaTactics.Unit;
 using PranaTactics.UI.Interaction;
 
@@ -22,15 +20,16 @@ namespace PranaTactics.UI.Screens.Training
 
         private GameObject _panel;
         private TMP_Text _status;
-        private bool _isChanging;
+        private TrainingCharacterSelectionPresenter _presenter;
+        private readonly TrainingCharacterSelectionService _service = new();
         private float _previousTimeScale;
         private bool _previousCursorVisible;
         private CursorLockMode _previousCursorLock;
-        private readonly List<GraphicRaycaster> _suspendedRaycasters = new();
+        private readonly UiScreenSuspension _suspension = new(UiSuspensionMode.InputOnly, false);
         private static TrainingCharacterSelectionView s_instance;
 
         public static bool IsOpen => s_instance != null && s_instance._panel != null && s_instance._panel.activeSelf;
-        public bool CanSelect => IsOpen && !_isChanging;
+        public bool CanSelect => !UiSceneNavigation.IsChanging && IsOpen && _presenter?.IsChanging == false;
 
         /// <summary>
         /// データから選択カードを生成し、最初の選択を開始します。
@@ -38,17 +37,9 @@ namespace PranaTactics.UI.Screens.Training
         private void Start()
         {
             s_instance = this;
-            if (UIManager.Instance == null)
-            {
-                new GameObject("UIManager").AddComponent<UIManager>();
-            }
+            UiInputServices.EnsureInitialized();
 
-            if (EventSystem.current == null)
-            {
-                gameObject.AddComponent<EventSystem>();
-                gameObject.AddComponent<StandaloneInputModule>();
-            }
-
+            _presenter = new TrainingCharacterSelectionPresenter(_service.RequestRespawn);
             BuildView();
             Open();
         }
@@ -58,7 +49,7 @@ namespace PranaTactics.UI.Screens.Training
         /// </summary>
         private void Update()
         {
-            if (!IsOpen && Input.GetKeyDown(KeyCode.F2) &&
+            if (!UiSceneNavigation.IsChanging && !IsOpen && Input.GetKeyDown(KeyCode.F2) &&
                 (SettingsUIManager.Instance == null || !SettingsUIManager.Instance.IsOpen))
             {
                 Open();
@@ -94,22 +85,27 @@ namespace PranaTactics.UI.Screens.Training
         }
 
         /// <summary>
+        /// 非表示になった場合も訓練の時間と入力を復元します。
+        /// </summary>
+        private void OnDisable()
+        {
+            if (IsOpen)
+            {
+                Close();
+            }
+        }
+
+        /// <summary>
         /// 背面のUI入力と訓練の進行を停止します。
         /// </summary>
         private void Open()
         {
-            _status.text = "使用するキャラクターを選択してください。訓練中は F2 で変更できます。";
+            _presenter.Reset();
+            _status.text = _presenter.Status;
             _previousTimeScale = Time.timeScale;
             _previousCursorVisible = Cursor.visible;
             _previousCursorLock = Cursor.lockState;
-            foreach (GraphicRaycaster raycaster in FindObjectsByType<GraphicRaycaster>(FindObjectsSortMode.None))
-            {
-                if (raycaster.gameObject.scene != gameObject.scene && raycaster.enabled)
-                {
-                    _suspendedRaycasters.Add(raycaster);
-                    raycaster.enabled = false;
-                }
-            }
+            _suspension.Suspend(gameObject.scene);
 
             Time.timeScale = 0.0f;
             _panel.SetActive(true);
@@ -126,15 +122,7 @@ namespace PranaTactics.UI.Screens.Training
             Time.timeScale = _previousTimeScale;
             Cursor.lockState = _previousCursorLock;
             Cursor.visible = _previousCursorVisible;
-            foreach (GraphicRaycaster raycaster in _suspendedRaycasters)
-            {
-                if (raycaster != null)
-                {
-                    raycaster.enabled = true;
-                }
-            }
-
-            _suspendedRaycasters.Clear();
+            _suspension.Resume();
         }
 
         /// <summary>
@@ -142,19 +130,17 @@ namespace PranaTactics.UI.Screens.Training
         /// </summary>
         public void SelectCharacter(string characterName)
         {
-            UnitManager manager = UnitManager.Instance;
-            if (!CanSelect || manager == null)
+            if (!CanSelect || !_service.IsAvailable)
             {
                 return;
             }
 
-            if (!manager.RequestLocalRespawn(manager.LocalPlayerId, characterName))
+            if (!_presenter.TrySelect(characterName))
             {
-                _status.text = "キャラクターを変更できませんでした。再度選択してください。";
+                _status.text = _presenter.Status;
                 return;
             }
 
-            _isChanging = true;
             StartCoroutine(FinishSelection());
         }
 
@@ -165,7 +151,7 @@ namespace PranaTactics.UI.Screens.Training
         {
             yield return null;
             Close();
-            _isChanging = false;
+            _presenter.Reset();
         }
 
         /// <summary>
@@ -173,20 +159,34 @@ namespace PranaTactics.UI.Screens.Training
         /// </summary>
         private void BuildView()
         {
-            Canvas canvas = gameObject.AddComponent<Canvas>();
+            Canvas canvas = GetComponent<Canvas>();
+            if (canvas == null)
+            {
+                canvas = gameObject.AddComponent<Canvas>();
+            }
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             canvas.sortingOrder = 450;
-            CanvasScaler scaler = gameObject.AddComponent<CanvasScaler>();
+            CanvasScaler scaler = GetComponent<CanvasScaler>();
+            if (scaler == null)
+            {
+                scaler = gameObject.AddComponent<CanvasScaler>();
+            }
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1920, 1080);
-            gameObject.AddComponent<GraphicRaycaster>();
-            RectTransform panel = CreateRect("Character Selection", transform, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            if (GetComponent<GraphicRaycaster>() == null)
+            {
+                gameObject.AddComponent<GraphicRaycaster>();
+            }
+
+            UiScreenRoot screen = GetComponent<UiScreenRoot>();
+            RectTransform panel = CreateRect("Character Selection", screen != null ? screen.Content : transform,
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
             _panel = panel.gameObject;
             panel.gameObject.AddComponent<Image>().color = new Color(0.025f, 0.045f, 0.065f, 0.98f);
             CreateText("Title", panel, "射撃訓練 / CHARACTER SELECT", new Vector2(0.08f, 0.83f), new Vector2(0.92f, 0.94f), 42);
             _status = CreateText("Help", panel, "使用するキャラクターを選択してください。訓練中は F2 で変更できます。",
                 new Vector2(0.08f, 0.06f), new Vector2(0.92f, 0.14f), 24);
-            List<UnitParams> characters = GameDataRepository.Instance.GetPlayerCharactersData();
+            IReadOnlyList<UnitParams> characters = _service.Characters;
             int columns = Mathf.Min(4, Mathf.Max(1, characters.Count));
             int rows = Mathf.Max(1, Mathf.CeilToInt(characters.Count / (float)columns));
             for (int index = 0; index < characters.Count; index++)

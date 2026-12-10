@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 
+using PranaTactics.Prana;
 using PranaTactics.Pranam.Networking;
 using PranaTactics.Unit;
 
@@ -14,24 +15,24 @@ namespace PranaTactics.Pranam
     {
         /// <summary>
         /// 対象数がこの値未満の場合に、
-        /// 小さい分割数を使用します。
+        /// 小さい充填球を使用します。
         /// </summary>
-        private const int k_LargeDivisionTargetThreshold = 3;
+        private const int k_LargeChargeTargetThreshold = 3;
 
         /// <summary>
-        /// 対象数が少ない場合の各軸の分割数です。
+        /// 対象数が少ない場合の充填球の直径を、個別の弾の直径に対する倍率で表します。
         /// </summary>
-        private const int k_SmallDivisionCount = 3;
+        private const int k_SmallChargeScale = 3;
 
         /// <summary>
-        /// 対象数が多い場合の各軸の分割数です。
+        /// 対象数が多い場合の充填球の直径を、個別の弾の直径に対する倍率で表します。
         /// </summary>
-        private const int k_LargeDivisionCount = 4;
+        private const int k_LargeChargeScale = 4;
 
         /// <summary>
-        /// 分割弾同士の間隔として使用する最小値です。
+        /// 充填球の大きさを求める際の、個別の弾の最小直径です。
         /// </summary>
-        private const float k_MinimumProjectileSpacing = 0.01f;
+        private const float k_MinimumProjectileDiameter = 0.01f;
 
         /// <summary>
         /// 射出型プラーナムの設定データです。
@@ -208,7 +209,8 @@ namespace PranaTactics.Pranam
             Vector3 generatePosition,
             int targetPlayerId,
             int attackDivisionCount,
-            string soundGroupId = null)
+            string soundGroupId = null,
+            int palmDivision = 0)
         {
             if (!_isInitialized ||
                 _pranamBehavior == null ||
@@ -234,6 +236,7 @@ namespace PranaTactics.Pranam
                 {
                     PlayerId = playerId,
                     SoundGroupId = soundGroupId,
+                    ShooterPalmDivision = palmDivision,
                     IsMain = _isMain,
                     PranamNumber = _number,
 
@@ -252,7 +255,7 @@ namespace PranaTactics.Pranam
         }
 
         /// <summary>
-        /// 指定位置を中心にプラーナを立方体状に分割生成し、
+        /// 指定位置を中心に分割弾を生成し、
         /// 対象プレイヤーへ均等に割り当てます。
         /// </summary>
         /// <param name="generatePosition">
@@ -264,8 +267,8 @@ namespace PranaTactics.Pranam
         /// <returns>
         /// 1つ以上のプラーナを生成した場合は<c>true</c>です。
         /// </returns>
-        protected bool GenerateDistributedPranaCube(
-            Vector3 generatePosition,
+        protected bool GenerateDistributedPranaVolley(
+            ref Vector3 generatePosition,
             IReadOnlyList<int> targetPlayerIds)
         {
             if (!_isInitialized ||
@@ -300,109 +303,80 @@ namespace PranaTactics.Pranam
                 return false;
             }
 
-            int divisionCount =
-                targetPlayerIds.Count <
-                k_LargeDivisionTargetThreshold
-                    ? k_SmallDivisionCount
-                    : k_LargeDivisionCount;
-
-            int projectileCount =
-                divisionCount *
-                divisionCount *
-                divisionCount;
-
-            Vector3 projectileSpacing =
-                GetProjectileSpacing(
-                    pranamPrefab);
-
-            float centerOffset =
-                (divisionCount - 1) *
-                0.5f;
-
-            int projectileIndex = 0;
-            string soundGroupId = System.Guid.NewGuid().ToString("N");
-
-            for (int xIndex = 0;
-                xIndex < divisionCount;
-                xIndex++)
+            int chargeScale = targetPlayerIds.Count < k_LargeChargeTargetThreshold
+                ? k_SmallChargeScale : k_LargeChargeScale;
+            float projectileDiameter = Mathf.Max(k_MinimumProjectileDiameter, Mathf.Abs(pranamPrefab.transform.lossyScale.y));
+            float chargeDiameter = projectileDiameter * chargeScale;
+            int palmDivision = 0;
+            MicroUnitBehavior micro = _unitBehavior.GetMicroUnitBehavior();
+            if (TryGetVolleyOrigin(_unitBehavior, _isMain, chargeDiameter, out Vector3 palmOrigin))
             {
-                for (int yIndex = 0;
-                    yIndex < divisionCount;
-                    yIndex++)
-                {
-                    for (int zIndex = 0;
-                        zIndex < divisionCount;
-                        zIndex++)
-                    {
-                        Vector3 gridOffset =
-                            new(
-                                (xIndex - centerOffset) *
-                                projectileSpacing.x,
-
-                                (yIndex - centerOffset) *
-                                projectileSpacing.y,
-
-                                (zIndex - centerOffset) *
-                                projectileSpacing.z);
-
-                        Vector3 instantiatePosition =
-                            generatePosition +
-                            gridOffset;
-
-                        int targetPlayerId =
-                            targetPlayerIds[
-                                projectileIndex %
-                                targetPlayerIds.Count];
-
-                        CreateAttackObject(
-                            _playerId,
-                            instantiatePosition,
-                            generatePosition,
-                            targetPlayerId,
-                            projectileCount,
-                            soundGroupId);
-
-                        projectileIndex++;
-                    }
-                }
+                generatePosition = palmOrigin;
+                palmDivision = chargeScale;
             }
 
-            return projectileIndex > 0;
+            string soundGroupId = System.Guid.NewGuid().ToString("N");
+            bool isAiShot = micro != null && AiProjectileClearance.IsAiOwner(_playerId);
+            bool generated = false;
+
+            for (int index = 0; index < ShooterVolleyLayout.k_ProjectileCount; index++)
+            {
+                int projectileIndex = isAiShot
+                    ? (index + ShooterVolleyLayout.k_ProjectileCount / 2) % ShooterVolleyLayout.k_ProjectileCount
+                    : index;
+                Vector3 launchPosition = generatePosition + ShooterVolleyLayout.GetLaunchOffset(projectileIndex, chargeDiameter);
+                int targetPlayerId = targetPlayerIds[projectileIndex % targetPlayerIds.Count];
+                if (isAiShot)
+                {
+                    Vector3 scatterPosition = ShooterPranaBase.ResolveScatterPosition(launchPosition, generatePosition, palmDivision);
+                    Vector3 target = PalmShotPresentation.ResolveTarget(micro.transform, targetPlayerId);
+                    if (!AiProjectileClearance.CanLaunch(_pranamData, launchPosition, scatterPosition, target))
+                    {
+                        continue;
+                    }
+                }
+
+                CreateAttackObject(
+                    _playerId,
+                    launchPosition,
+                    generatePosition,
+                    targetPlayerId,
+                    ShooterVolleyLayout.k_ProjectileCount,
+                    soundGroupId,
+                    palmDivision);
+                generated = true;
+            }
+
+            return generated;
         }
 
         /// <summary>
-        /// プラーナPrefabのスケールから、
-        /// 分割生成時に使用する各軸の間隔を取得します。
+        /// 少数の標的を狙う場合の分割弾の充填径を予測します。
         /// </summary>
-        /// <param name="pranamPrefab">
-        /// 間隔計算に使用するPrefabです。
-        /// </param>
-        /// <returns>
-        /// 各軸の生成間隔です。
-        /// </returns>
-        private static Vector3 GetProjectileSpacing(
-            GameObject pranamPrefab)
+        internal static float GetSingleTargetChargeDiameter(ShooterPranamData data)
         {
-            if (pranamPrefab == null)
+            return Mathf.Max(k_MinimumProjectileDiameter, Mathf.Abs(data.PranamPrefab.transform.lossyScale.y)) *
+                k_SmallChargeScale;
+        }
+
+        /// <summary>
+        /// 骨格が対応する場合は、手のひらから充填球の中心を取得します。
+        /// </summary>
+        internal static bool TryGetVolleyOrigin(UnitBehavior owner, bool isMain, float chargeDiameter, out Vector3 origin)
+        {
+            origin = default;
+            MicroUnitBehavior micro = owner.GetMicroUnitBehavior();
+            UnbraArmPose pose = owner.Status?.UnitName != "Bot"
+                ? UnbraArmPose.Create(micro?.Model?.transform, isMain, false)
+                : null;
+            if (pose == null)
             {
-                return Vector3.one;
+                return false;
             }
 
-            Vector3 prefabScale =
-                pranamPrefab.transform.lossyScale;
-
-            return new Vector3(
-                Mathf.Max(
-                    Mathf.Abs(prefabScale.x),
-                    k_MinimumProjectileSpacing),
-
-                Mathf.Max(
-                    Mathf.Abs(prefabScale.y),
-                    k_MinimumProjectileSpacing),
-
-                Mathf.Max(
-                    Mathf.Abs(prefabScale.z),
-                    k_MinimumProjectileSpacing));
+            origin = pose.GetShooterOrigin(micro.transform, chargeDiameter * 0.5f);
+            return true;
         }
+
     }
 }

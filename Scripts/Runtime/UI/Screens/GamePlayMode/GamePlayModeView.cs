@@ -1,7 +1,6 @@
 using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -39,7 +38,7 @@ namespace PranaTactics.UI.Screens.GamePlayMode
         /// <summary>
         /// 画面を閉じた際に入力を復元する背面のレイキャスターです。
         /// </summary>
-        private readonly List<GraphicRaycaster> _suspendedRaycasters = new();
+        private readonly UiScreenSuspension _suspension = new(UiSuspensionMode.InputOnly);
 
         /// <summary>
         /// 生成したカードの選択枠とモード情報です。
@@ -49,14 +48,30 @@ namespace PranaTactics.UI.Screens.GamePlayMode
         /// <summary>
         /// 画面遷移中の重複操作を防ぎます。
         /// </summary>
-        private bool _isClosing;
+        private readonly GamePlayModePresenter _presenter = new();
 
         public string ReturnSceneName { get; private set; }
 
-        public bool CanInteract => isActiveAndEnabled && !_isClosing &&
+        public bool CanInteract => !UiSceneNavigation.IsChanging && isActiveAndEnabled && !_presenter.IsClosing &&
             SceneManager.GetActiveScene() == gameObject.scene &&
             (SettingsUIManager.Instance == null || !SettingsUIManager.Instance.IsOpen) &&
             (LobbyUIManager.Instance == null || !LobbyUIManager.Instance.IsMatchmaking);
+
+        /// <summary>
+        /// 共通サービスで背面入力を停止します。
+        /// </summary>
+        private void OnEnable()
+        {
+            _suspension.Suspend(gameObject.scene, "LobbyScene", "CharacterProfile", "PranamProfile");
+        }
+
+        /// <summary>
+        /// 自身が停止した入力だけを復元します。
+        /// </summary>
+        private void OnDisable()
+        {
+            _suspension.Resume();
+        }
 
         /// <summary>
         /// 入力管理と戻り先を準備し、背面のレイキャスターを停止します。
@@ -64,37 +79,7 @@ namespace PranaTactics.UI.Screens.GamePlayMode
         private void Awake()
         {
             ReturnSceneName = SceneManager.GetActiveScene().name;
-            if (UIManager.Instance == null)
-            {
-                new GameObject("UIManager").AddComponent<UIManager>();
-            }
-
-            if (EventSystem.current == null)
-            {
-                var input = new GameObject("Mode Event System", typeof(EventSystem), typeof(StandaloneInputModule));
-                SceneManager.MoveGameObjectToScene(input, gameObject.scene);
-            }
-
-            foreach (string name in new[] { "LobbyScene", "CharacterProfile", "PranamProfile" })
-            {
-                Scene scene = SceneManager.GetSceneByName(name);
-                if (!scene.IsValid() || !scene.isLoaded)
-                {
-                    continue;
-                }
-
-                foreach (GameObject root in scene.GetRootGameObjects())
-                {
-                    foreach (GraphicRaycaster raycaster in root.GetComponentsInChildren<GraphicRaycaster>(true))
-                    {
-                        if (raycaster.enabled)
-                        {
-                            _suspendedRaycasters.Add(raycaster);
-                            raycaster.enabled = false;
-                        }
-                    }
-                }
-            }
+            UiInputServices.EnsureInitialized();
 
             BuildCategory(_localCardTemplate, PlayCategory.Local, "ローカル");
             BuildCategory(_onlineCardTemplate, PlayCategory.Online, "オンライン");
@@ -168,13 +153,8 @@ namespace PranaTactics.UI.Screens.GamePlayMode
             content.pivot = new Vector2(0.0f, 1.0f);
 
             int count = 0;
-            foreach (GameMode mode in GameModeRegistry.Catalog.Modes)
+            foreach (GameMode mode in _presenter.GetModes(category, GameBuildSettings.IsSoloOnly))
             {
-                if (!mode.Supports(category) || (category == PlayCategory.Online && GameBuildSettings.IsSoloOnly))
-                {
-                    continue;
-                }
-
                 CreateCard(template, content, category, mode, count);
                 count++;
             }
@@ -221,47 +201,20 @@ namespace PranaTactics.UI.Screens.GamePlayMode
                 return;
             }
 
-            HeaderNavigationView navigation = FindFirstObjectByType<HeaderNavigationView>();
+            HeaderNavigationView navigation = FindAnyObjectByType<HeaderNavigationView>();
             if (navigation == null || !navigation.CanNavigate(HeaderDestination.Play))
             {
                 return;
             }
 
-            bool isCurrentMode = category == PlayModeSelection.Category && gameModeId == PlayModeSelection.GameModeId;
-            if (!isCurrentMode && !PlayModeSelection.TrySelect(category, gameModeId))
+            if (!_presenter.TrySelect(category, gameModeId))
             {
-                _status.text = "オンラインサービスに接続できません。接続後にもう一度選択してください。";
-                if (category == PlayCategory.Online)
-                {
-                    PlayModeSelection.TryReconnect();
-                }
-
+                _status.text = _presenter.Status;
                 return;
             }
 
-            RefreshLobbyButtons(category == PlayCategory.Local);
-            _isClosing = true;
+            GamePlayModeNavigationService.RefreshLobbyButtons(category == PlayCategory.Local);
             navigation.Navigate(HeaderDestination.Play);
-        }
-
-        /// <summary>
-        /// 非表示の切り替えUIも含め、既存ロビーのボタン表示を即時更新します。
-        /// </summary>
-        private static void RefreshLobbyButtons(bool isSoloPlay)
-        {
-            Scene lobby = SceneManager.GetSceneByName("LobbyScene");
-            if (!lobby.IsValid() || !lobby.isLoaded)
-            {
-                return;
-            }
-
-            foreach (GameObject root in lobby.GetRootGameObjects())
-            {
-                foreach (SwitchPlayMode display in root.GetComponentsInChildren<SwitchPlayMode>(true))
-                {
-                    display.RefreshDisplay(isSoloPlay);
-                }
-            }
         }
 
         /// <summary>
@@ -269,30 +222,15 @@ namespace PranaTactics.UI.Screens.GamePlayMode
         /// </summary>
         private void RefreshSelection()
         {
-            bool isSoloPlay = PlayModeSelection.IsSoloPlay;
+            _presenter.Refresh();
             foreach (ModeCard card in _cards)
             {
-                card.Selection.SetActive(card.Category == PlayModeSelection.Category && card.Id == PlayModeSelection.GameModeId);
+                card.Selection.SetActive(_presenter.IsSelected(card.Category, card.Id));
             }
 
-            if (_status != null && GameModeRegistry.Catalog.TryGet(PlayModeSelection.GameModeId, PlayModeSelection.Category, out GameMode mode))
+            if (_status != null)
             {
-                _status.text = (isSoloPlay ? "ローカル" : "オンライン") + " / " + mode.DisplayName +
-                    "を選択中です。一覧はマウスホイールでスクロールできます。";
-            }
-        }
-
-        /// <summary>
-        /// この画面が停止した入力だけを復元します。
-        /// </summary>
-        private void OnDestroy()
-        {
-            foreach (GraphicRaycaster raycaster in _suspendedRaycasters)
-            {
-                if (raycaster != null)
-                {
-                    raycaster.enabled = true;
-                }
+                _status.text = _presenter.Status;
             }
         }
 

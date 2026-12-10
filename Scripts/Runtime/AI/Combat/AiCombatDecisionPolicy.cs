@@ -8,6 +8,9 @@ namespace PranaTactics.AI.Solo
     /// </summary>
     public static class AiCombatDecisionPolicy
     {
+        internal const int k_SniperShotsBeforeRelocation = 2;
+        internal const int k_SniperRelocationDistance = 2;
+
         /// <remarks>
         /// <para>距離の小さな変動より集中攻撃と照準継続を重視します。</para>
         /// <para>信頼できる消耗の観測は、攻撃対象の切り替え理由になります。</para>
@@ -46,12 +49,12 @@ namespace PranaTactics.AI.Solo
         /// 生成済み武器の射程、実データの射程、カタログ代替値の順で攻撃距離を求めます。
         /// </summary>
         /// <remarks>
-        /// Diameterは扇形生成時に単位半径へ掛けるスケールとして使われます。
+        /// Diameterはマス数として、ボードの隣接セル間距離で換算します。
         /// </remarks>
         public static float ResolveAttackRange(
             float runtimeRange,
             float dataDiameter,
-            float parentScale,
+            float cellSpacing,
             float fallbackRange)
         {
             if (runtimeRange > 0.0f)
@@ -59,7 +62,7 @@ namespace PranaTactics.AI.Solo
                 return runtimeRange;
             }
 
-            return dataDiameter > 0.0f ? dataDiameter * Math.Abs(parentScale) : fallbackRange;
+            return dataDiameter > 0.0f ? dataDiameter * Math.Abs(cellSpacing) : fallbackRange;
         }
 
         /// <summary>

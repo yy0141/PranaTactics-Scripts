@@ -29,7 +29,7 @@ namespace PranaTactics.UI.Screens
         /// <summary>
         /// 現在マッチング中かどうかを示します。
         /// </summary>
-        private bool _isMatchmaking;
+        private readonly OnlineLobbyPresenter _presenter = new(() => PlayModeSelection.IsSoloPlay);
 
         public static LobbyUIManager Instance
         {
@@ -41,11 +41,15 @@ namespace PranaTactics.UI.Screens
         {
             get
             {
-                return _isMatchmaking;
+                return _presenter.IsMatchmaking;
             }
         }
 
-        public event Action<bool> MatchmakingStateChanged;
+        public event Action<bool> MatchmakingStateChanged
+        {
+            add => _presenter.MatchmakingChanged += value;
+            remove => _presenter.MatchmakingChanged -= value;
+        }
 
         /// <summary>
         /// シングルトンインスタンスを設定します。
@@ -91,7 +95,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void RefreshRoomButtonVisibility()
         {
-            bool shouldShow = !PlayModeSelection.IsSoloPlay;
+            bool shouldShow = _presenter.ShowRoomButton;
             if (_roomButton != null && _roomButton.activeSelf != shouldShow)
             {
                 _roomButton.SetActive(shouldShow);
@@ -119,17 +123,7 @@ namespace PranaTactics.UI.Screens
         public void SetIsMatchmaking(
             bool isMatchmaking)
         {
-            if (_isMatchmaking ==
-                isMatchmaking)
-            {
-                return;
-            }
-
-            _isMatchmaking =
-                isMatchmaking;
-
-            MatchmakingStateChanged?.Invoke(
-                _isMatchmaking);
+            _presenter.SetMatchmaking(isMatchmaking);
         }
 
         /// <summary>

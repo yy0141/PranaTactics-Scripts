@@ -5,15 +5,19 @@ using UnityEngine.Serialization;
 using PranaTactics.Combat;
 using PranaTactics.AI.Solo;
 using PranaTactics.Audio;
+using PranaTactics.Board;
 using PranaTactics.Core;
 using PranaTactics.GameFlow;
 using PranaTactics.Match;
 using PranaTactics.Match.Phases;
 using PranaTactics.Networking;
+using PranaTactics.Pranam;
 using PranaTactics.UI.Gameplay;
 using PranaTactics.Unit.Movement;
 using PranaTactics.Unit.Networking;
+#if !EOS_DISABLE
 using PranaTactics.Unit.Networking.EOS;
+#endif
 using PranaTactics.Unit.Networking.Local;
 using PranaTactics.Unit.Networking.Photon;
 using Outline = PranaTactics.Rendering.Outlines.Outline;
@@ -55,6 +59,11 @@ namespace PranaTactics.Unit
         private const float k_DetectionReportInterval = 0.25f;
 
         /// <summary>
+        /// 攻撃可能なMicroユニットに重ねる赤いシルエットの不透明度です。
+        /// </summary>
+        private const float k_AttackHighlightSilhouetteOpacity = 0.25f;
+
+        /// <summary>
         /// マップ公開期限切れを表示へ反映します。
         /// </summary>
         private void Update()
@@ -78,6 +87,8 @@ namespace PranaTactics.Unit
         private float _lastAttackTime = float.NegativeInfinity;
 
         public float LastAttackTime => _lastAttackTime;
+        internal int SniperShotCount { get; private set; }
+        internal Vector2Int? SniperFiringCell { get; private set; }
 
         /// <summary>
         /// 攻撃成立時刻を記録します。連続攻撃では最後の攻撃時刻へ更新します。
@@ -85,6 +96,26 @@ namespace PranaTactics.Unit
         public void RecordAttack()
         {
             _lastAttackTime = Time.time;
+        }
+
+        /// <summary>
+        /// 入力や照準開始を除き、成立した狙撃だけを数えます。
+        /// </summary>
+        internal void RecordSniperShot()
+        {
+            if (_microUnitBehavior == null)
+            {
+                return;
+            }
+
+            Vector2Int cell = _microUnitBehavior.GetCurrentCoordinate();
+            if (SniperFiringCell != cell)
+            {
+                SniperFiringCell = cell;
+                SniperShotCount = 0;
+            }
+
+            SniperShotCount++;
         }
 
         /// <summary>
@@ -136,7 +167,7 @@ namespace PranaTactics.Unit
         [Header("Presentation")]
         [FormerlySerializedAs("bodyMeshes")]
         [SerializeField]
-        private MeshRenderer[] _bodyMeshes;
+        private Renderer[] _bodyMeshes;
 
         /// <summary>
         /// ユニットに向けられた攻撃予測を管理します。
@@ -304,10 +335,137 @@ namespace PranaTactics.Unit
             }
         }
 
+        /// <summary>
+        /// 兵装が要求しているステルス状態です。干渉中も要求を保持します。
+        /// </summary>
+        private bool _isStealthRequested;
+
+        /// <summary>
+        /// 一時的なステルス無効化の状態です。
+        /// </summary>
+        private StealthSuppression _stealthSuppression;
+
+        /// <summary>
+        /// 全装備スロットから選んだ、重複しない登坂補助の設定です。
+        /// </summary>
+        private HopperPranamData _hopperData;
+
+        public int NormalMaximumClimbStep => Mathf.Max(0, GameDataRepository.Instance?.GetUnitData()?.MaxClimbStep ?? 2);
+        public int MaximumClimbStep => HopperClimbPolicy.ResolveMaximum(NormalMaximumClimbStep,
+            _hopperData != null ? _hopperData.MaximumClimbStep : 0, _hopperData != null,
+            _hopperData != null ? _hopperData.PranaCost : 0, _unitStatus != null ? _unitStatus.CurrentHealth : 0.0f);
+
+        /// <summary>
+        /// 選択中かどうかに関係なく、Main/Sub全体から最も有効なホッパーを一つ保持します。
+        /// </summary>
+        internal void ConfigureMovementEquipment(List<List<PranamData>> equipment)
+        {
+            _hopperData = null;
+            if (equipment == null)
+            {
+                return;
+            }
+            foreach (List<PranamData> side in equipment)
+            {
+                if (side == null)
+                {
+                    continue;
+                }
+                foreach (PranamData data in side)
+                {
+                    if (data is HopperPranamData hopper && hopper.PranaCost >= 0 &&
+                        (_hopperData == null || hopper.MaximumClimbStep > _hopperData.MaximumClimbStep ||
+                            (hopper.MaximumClimbStep == _hopperData.MaximumClimbStep && hopper.PranaCost < _hopperData.PranaCost)))
+                    {
+                        _hopperData = hopper;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// 通常段差、補助が必要な段差、支払い済みの再開を区別してコストを計算します。
+        /// </summary>
+        internal bool TryGetHopperClimbCost(int fromFloor, int toFloor, bool alreadyPaid, out int cost)
+        {
+            return HopperClimbPolicy.TryGetCost(fromFloor, toFloor, NormalMaximumClimbStep,
+                _hopperData != null ? _hopperData.MaximumClimbStep : 0, _hopperData != null,
+                _hopperData != null ? _hopperData.PranaCost : 0, _unitStatus != null ? _unitStatus.CurrentHealth : 0.0f,
+                alreadyPaid, out cost);
+        }
+
+#if UNITY_EDITOR || PRANAM_CAPTURE
+        /// <summary>
+        /// 撮影中に隠密モデルの表示を判断する攻撃者です。
+        /// </summary>
+        private UnitBehavior _captureStealthObserver;
+
+        /// <summary>
+        /// 撮影用の隠密表示を指定した攻撃者の直接視認へ合わせます。
+        /// </summary>
+        public void SetCaptureStealthObserver(UnitBehavior observer)
+        {
+            _captureStealthObserver = observer;
+            RefreshStealthPresentation();
+        }
+#endif
+
         public bool IsStealthActive
         {
-            get;
-            private set;
+            get => _isStealthRequested && !IsStealthSuppressed;
+            private set => _isStealthRequested = value;
+        }
+
+        public bool IsStealthSuppressed => _stealthSuppression != null && _stealthSuppression.IsActive;
+
+        /// <summary>
+        /// 他の移動硬直と独立した重力拘束の状態です。
+        /// </summary>
+        private GravityRestraintState _gravityRestraint;
+
+        public bool IsGravityRestrained => _gravityRestraint != null && _gravityRestraint.IsActive;
+
+        /// <summary>
+        /// 対象の移動のみを停止し、表示を独立した重力フィールドへ通知します。
+        /// </summary>
+        public void ApplyGravityRestraint(float duration, Prana.GravityRestraintEffectProfile profile, float effectRadius)
+        {
+            if (float.IsNaN(duration) || float.IsInfinity(duration) || duration <= 0.0f ||
+                _unitStatus == null || !_unitStatus.IsAlive || _microUnitBehavior == null ||
+                !_microUnitBehavior.gameObject.activeInHierarchy)
+            {
+                return;
+            }
+            if (_gravityRestraint == null)
+            {
+                _gravityRestraint = GetComponent<GravityRestraintState>();
+                if (_gravityRestraint == null)
+                {
+                    _gravityRestraint = gameObject.AddComponent<GravityRestraintState>();
+                }
+            }
+            _gravityRestraint.Apply(duration);
+            Prana.GravityRestraintTargetEffect.PlayBind(this, _gravityRestraint, profile, effectRadius);
+        }
+
+        /// <summary>
+        /// 確定した罠の干渉をローカルへ適用し、通信の再送信を行いません。
+        /// </summary>
+        public void ApplyStealthSuppression(float duration)
+        {
+            if (float.IsNaN(duration) || float.IsInfinity(duration) || duration <= 0.0f)
+            {
+                return;
+            }
+            if (_stealthSuppression == null)
+            {
+                _stealthSuppression = GetComponent<StealthSuppression>();
+                if (_stealthSuppression == null)
+                {
+                    _stealthSuppression = gameObject.AddComponent<StealthSuppression>();
+                }
+            }
+            _stealthSuppression.Apply(duration);
         }
 
         public int StealthOwnerTeamId
@@ -358,8 +516,10 @@ namespace PranaTactics.Unit
                         NetworkMode.Photon =>
                             GetOrAddNetwork<PhotonUnitNetwork>(),
 
+#if !EOS_DISABLE
                         NetworkMode.Eos =>
                             GetOrAddNetwork<EosUnitNetwork>(),
+#endif
 
                         _ =>
                             GetOrAddNetwork<LocalUnitNetwork>()
@@ -443,9 +603,10 @@ namespace PranaTactics.Unit
         /// <summary>
         /// 兵装の発動元を保持して確定ダメージを適用します。
         /// </summary>
-        public void ApplyCombatDamage(int playerId, float value, CombatFeedbackSide side, int sourcePranamSlot = -1)
+        public void ApplyCombatDamage(int playerId, float value, CombatFeedbackSide side,
+            int sourcePranamSlot = -1, int sourceControl = -1)
         {
-            ApplyDamageInternal(playerId, value, true, side, sourcePranamSlot);
+            ApplyDamageInternal(playerId, value, true, side, sourcePranamSlot, sourceControl);
         }
 
         /// <summary>
@@ -456,7 +617,7 @@ namespace PranaTactics.Unit
             float value,
             bool animation,
             CombatFeedbackSide side,
-            int sourcePranamSlot = -1)
+            int sourcePranamSlot = -1, int sourceControl = -1)
         {
             if (_unitStatus == null)
             {
@@ -487,7 +648,7 @@ namespace PranaTactics.Unit
                 newHealth);
 
             MatchManager.Instance?.RecordResultDamage(PlayerId, playerId, previousHealth - newHealth, newHealth <= 0.0f,
-                side == CombatFeedbackSide.Main, sourcePranamSlot);
+                side == CombatFeedbackSide.Main, sourcePranamSlot, sourceControl);
 
             UnitManager unitManager = UnitManager.Instance;
             _damageContributions.Record(
@@ -513,7 +674,8 @@ namespace PranaTactics.Unit
                     playerId,
                     PlayerId,
                     newHealth <= 0.0f ? CombatFeedbackKind.Elimination : CombatFeedbackKind.UnitHit,
-                    side);
+                    side,
+                    sourcePranamSlot);
 
                 if (_network is ICombatFeedbackNetwork feedbackNetwork)
                 {
@@ -836,6 +998,8 @@ namespace PranaTactics.Unit
             _hitSlowdown.Reset();
             _lastIncomingDamageTime = float.NegativeInfinity;
             _lastAttackTime = float.NegativeInfinity;
+            SniperShotCount = 0;
+            SniperFiringCell = null;
             _stealthDetectionMemory.Clear();
             _nextDetectionReportByTarget.Clear();
 
@@ -914,6 +1078,11 @@ namespace PranaTactics.Unit
                 unitData.MoveProactivenessCostCost,
                 characterData);
             status.SetProactiveness(actionPoint);
+            if (stats != null && stats.HasAiCombatMultipliers)
+            {
+                status.ApplyInitialAiCombatMultipliers(stats.AiHealthMultiplier, stats.AiAttackMultiplier);
+            }
+
             return status;
         }
 
@@ -1293,7 +1462,9 @@ namespace PranaTactics.Unit
                 return;
             }
 
-            if (_microUnitBehavior == null ||
+            if (_microUnitBehavior == null || _unitStatus == null ||
+                !_unitStatus.TryGetNextMigrationCoordinate(out Vector2Int planned) ||
+                planned.x != x || planned.y != y ||
                 !_microUnitBehavior.TryLerpMoveToCoordinate(x, y))
             {
                 return;
@@ -1618,7 +1789,16 @@ namespace PranaTactics.Unit
         /// </summary>
         public bool IsMapRevealedToTeam(int observerTeamId)
         {
-            return _stealthDetectionMemory.IsRevealed(observerTeamId, Time.time);
+            return _stealthDetectionMemory.IsRevealed(observerTeamId, Time.time) || IsRadarRevealedToTeam(observerTeamId);
+        }
+
+        /// <summary>
+        /// 通常視認の記憶とは独立したレーダーの継続索敵を確認します。
+        /// </summary>
+        private bool IsRadarRevealedToTeam(int observerTeamId)
+        {
+            BoardManager board = BoardManager.Instance;
+            return board != null && board.Radars != null && board.Radars.IsRevealedToTeam(observerTeamId, this);
         }
 
         /// <summary>
@@ -1709,6 +1889,17 @@ namespace PranaTactics.Unit
             UnitManager unitManager = UnitManager.Instance;
             int observerTeamId = unitManager != null ? unitManager.GetTeamId(unitManager.ControlledUnitId) : k_InvalidTeamId;
             bool isVisible = unitManager != null && unitManager.IsUnitVisibleToTeam(observerTeamId, PlayerId);
+            bool shouldRetainMapReveal = true;
+#if UNITY_EDITOR || PRANAM_CAPTURE
+            if (_captureStealthObserver != null)
+            {
+                observerTeamId = _captureStealthObserver.GetTeamId();
+                Camera observerCamera = _captureStealthObserver.MicroUnitBehavior.UnitCamera;
+                VisionSensor sensor = observerCamera != null ? observerCamera.GetComponent<VisionSensor>() : null;
+                isVisible = sensor != null && sensor.CanSeeUnitNow(_microUnitBehavior);
+                shouldRetainMapReveal = false;
+            }
+#endif
 
             _unitStatus?.SetVisible(isVisible);
 
@@ -1729,16 +1920,24 @@ namespace PranaTactics.Unit
                     ? k_UnitLayerName
                     : k_StealthLayerName);
 
-            if (!isAllyObserver && !isVisible && IsMapRevealedToTeam(observerTeamId))
+            bool isRadarRevealed = IsRadarRevealedToTeam(observerTeamId);
+            if (!isAllyObserver && !isVisible &&
+                (isRadarRevealed || (shouldRetainMapReveal && IsMapRevealedToTeam(observerTeamId))))
             {
                 SetBehaviorModelLayerRecursively(
                     _tacticalMapUnitBehavior,
                     LayerMask.NameToLayer(k_UnitLayerName));
+                if (isRadarRevealed)
+                {
+                    SetBehaviorModelLayerRecursively(
+                        _macroUnitBehavior,
+                        LayerMask.NameToLayer(k_UnitLayerName));
+                }
             }
         }
 
         /// <summary>
-        /// Microユニットのハイライト表示を切り替えます。
+        /// 攻撃可能なMicroユニットの輪郭と薄い赤のシルエットを切り替えます。
         /// </summary>
         /// <param name="isHighlighted">
         /// ハイライトを有効にする場合は<c>true</c>です。
@@ -1766,23 +1965,11 @@ namespace PranaTactics.Unit
 
             if (outline != null)
             {
+                outline.SilhouetteOpacity =
+                    isHighlighted ? k_AttackHighlightSilhouetteOpacity : 0.0f;
                 outline.enabled =
                     isHighlighted;
             }
-        }
-
-        /// <summary>
-        /// Microユニットのハイライト表示を切り替えます。
-        /// </summary>
-        /// <remarks>
-        /// 既存コードとの互換性維持用です。
-        /// 新しいコードでは<see cref="SetHighlight"/>を使用してください。
-        /// </remarks>
-        public void SwitchHighLight(
-            bool ishighlight)
-        {
-            SetHighlight(
-                ishighlight);
         }
 
         /// <summary>
@@ -2067,7 +2254,7 @@ namespace PranaTactics.Unit
                 return;
             }
 
-            foreach (MeshRenderer bodyMesh in
+            foreach (Renderer bodyMesh in
                     _bodyMeshes)
             {
                 if (bodyMesh != null)
@@ -2078,7 +2265,7 @@ namespace PranaTactics.Unit
             }
         }
 
-#if UNITY_EDITOR || PV_CAPTURE
+#if UNITY_EDITOR || PV_CAPTURE || PRANAM_CAPTURE
         /// <summary>
         /// 製作者向け撮影カメラから自身の身体メッシュも表示します。
         /// </summary>
@@ -2089,7 +2276,7 @@ namespace PranaTactics.Unit
                 return;
             }
 
-            foreach (MeshRenderer bodyMesh in _bodyMeshes)
+            foreach (Renderer bodyMesh in _bodyMeshes)
             {
                 if (bodyMesh != null)
                 {

@@ -21,6 +21,7 @@ namespace PranaTactics.UI.Screens.PranamProfile
                 GunnerPranamData => PranamRole.Gunner,
                 SniperPranamData => PranamRole.Sniper,
                 DefencePranamData => PranamRole.Defense,
+                TrapperPranamData => PranamRole.Option,
                 OptionPranamData => PranamRole.Option,
                 _ => PranamRole.Other
             };

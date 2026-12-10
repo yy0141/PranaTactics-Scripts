@@ -458,13 +458,25 @@ namespace PranaTactics.AI.Solo
 
         public const string Sniper = "role.sniper";
 
+        /// <summary>
+        /// 装備に応じて味方の支援と罠運用を担当するロールIDです。
+        /// </summary>
+        public const string Supporter = "role.supporter";
+
+        /// <summary>
+        /// 交戦距離と味方の状況に応じて攻撃・支援を切り替えるロールIDです。
+        /// </summary>
+        public const string AllRounder = "role.all_rounder";
+
         private static readonly string[] s_all =
         {
             GenericSafe,
             Attacker,
             Shooter,
             Gunner,
-            Sniper
+            Sniper,
+            Supporter,
+            AllRounder
         };
 
         public static IReadOnlyList<string> All => s_all;
@@ -489,6 +501,10 @@ namespace PranaTactics.AI.Solo
         public const string Arcus = "weapon_ai.arcus";
 
         public const string Obscura = "weapon_ai.obscura";
+        public const string Decoy = "weapon_ai.decoy";
+        public const string EnhancedRadar = "weapon_ai.enhanced_radar";
+        public const string Hopper = "weapon_ai.hopper";
+        public const string Accelerate = "weapon_ai.accelerate";
 
         public const string Gerade = "weapon_ai.gerade";
 
@@ -497,11 +513,17 @@ namespace PranaTactics.AI.Solo
         /// </summary>
         public const string Erupt = "weapon_ai.erupt";
 
+        public const string Falle = "weapon_ai.falle";
+        public const string Acies = "weapon_ai.acies";
+        public const string Rete = "weapon_ai.rete";
+
         public const string Captare = "weapon_ai.captare";
 
         public const string SeriesGerade = "weapon_ai.series_gerade";
 
         public const string SeriesCaptare = "weapon_ai.series_captare";
+
+        public const string SeriesErupt = "weapon_ai.series_erupt";
 
         public const string SeriesArcus = "weapon_ai.series_arcus";
 
@@ -524,11 +546,19 @@ namespace PranaTactics.AI.Solo
             Palma,
             Arcus,
             Obscura,
+            Decoy,
+            EnhancedRadar,
+            Hopper,
+            Accelerate,
             Gerade,
             Erupt,
+            Falle,
+            Acies,
+            Rete,
             Captare,
             SeriesGerade,
             SeriesCaptare,
+            SeriesErupt,
             SeriesArcus,
             OrbisGerade,
             Spargo,
@@ -542,6 +572,9 @@ namespace PranaTactics.AI.Solo
 
     public static class AiAbilityTags
     {
+        public const string AreaAttack = "ability.area_attack";
+        public const string Trap = "ability.trap";
+        public const string Restraint = "ability.restraint";
         public const string Direct = "ability.direct";
 
         public const string Arc = "ability.arc";
@@ -557,6 +590,7 @@ namespace PranaTactics.AI.Solo
         public const string FullBodyDefense = "ability.full_body_defense";
 
         public const string StealthActivate = "ability.stealth_activate";
+        public const string Decoy = "ability.decoy";
 
         public const string Reveal = "ability.reveal";
 
@@ -564,6 +598,9 @@ namespace PranaTactics.AI.Solo
 
         private static readonly string[] s_all =
         {
+            AreaAttack,
+            Trap,
+            Restraint,
             Direct,
             Arc,
             Homing,
@@ -572,6 +609,7 @@ namespace PranaTactics.AI.Solo
             ShieldDeploy,
             FullBodyDefense,
             StealthActivate,
+            Decoy,
             Reveal,
             HighCommitment
         };
@@ -741,6 +779,34 @@ namespace PranaTactics.AI.Solo
 
         private static void RegisterBuiltInRoles()
         {
+            RegisterRole(AiRoleDefinition.Create(
+                AiRoleIds.AllRounder,
+                "AllRounder",
+                AiUnitRole.AllRounder,
+                new[] { "allrounder", "オールラウンダー" },
+                2.0f, 7.0f, 1.0f, 1.0f, 0.65f, 0.9f, 15,
+                1.25f, 6.0f, 0.0f, 10.0f, 24.0f, 24.0f, 8.0f,
+                new[]
+                {
+                    AiRoleAffinity.Create(AiRoleIds.Attacker, 12.0f, 12.0f),
+                    AiRoleAffinity.Create(AiRoleIds.Shooter, 12.0f, 12.0f),
+                    AiRoleAffinity.Create(AiRoleIds.Gunner, 12.0f, 12.0f),
+                    AiRoleAffinity.Create(AiRoleIds.Sniper, 12.0f, 12.0f)
+                }));
+            RegisterRole(AiRoleDefinition.Create(
+                AiRoleIds.Supporter,
+                "Supporter",
+                AiUnitRole.Supporter,
+                new[] { "supporter", "support", "サポーター", "支援" },
+                3.0f, 7.0f, 1.3f, 1.0f, 0.55f, 0.85f, 40,
+                1.5f, 5.0f, 1.0f, 7.0f, 12.0f, 20.0f, 4.0f,
+                new[]
+                {
+                    AiRoleAffinity.Create(AiRoleIds.Attacker, 0.0f, 0.0f),
+                    AiRoleAffinity.Create(AiRoleIds.Shooter, 8.0f, 8.0f),
+                    AiRoleAffinity.Create(AiRoleIds.Gunner, 8.0f, 8.0f),
+                    AiRoleAffinity.Create(AiRoleIds.Sniper, 8.0f, 8.0f)
+                }));
             RegisterRole(
                 AiRoleDefinition.Create(
                 AiRoleIds.GenericSafe,

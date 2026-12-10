@@ -3,8 +3,6 @@ using System.Collections;
 using UnityEngine;
 
 using PranaTactics.Core;
-using PranaTactics.GameFlow;
-using PranaTactics.Pranam;
 using PranaTactics.Unit;
 
 namespace PranaTactics.UI.Screens
@@ -25,54 +23,10 @@ namespace PranaTactics.UI.Screens
     public sealed class SoloCharacterSelectUIManager :
         CharacterSelectUIManagerBase
     {
-        /// <summary>
-        /// ローカルプレイヤー用UIスロットの
-        /// インデックスです。
-        /// </summary>
-        private const int k_LocalCharacterSlotIndex = 0;
-
-        /// <summary>
-        /// キャラクタータイプのアイコンを管理するUIです。
-        /// </summary>
-        [Header("Character UI")]
         [SerializeField]
-        private SetImage _characterTypeImage;
+        private SoloCharacterLoadoutView _loadout;
 
-        /// <summary>
-        /// キャラクター名を管理するUIです。
-        /// </summary>
-        [SerializeField]
-        private SetTextMeshProUGUI _characterNameText;
-
-        /// <summary>
-        /// キャラクターの3Dプレビューモデルを管理します。
-        /// </summary>
-        [SerializeField]
-        private CharacterModelPreview _characterModelPreview;
-
-        /// <summary>
-        /// メインプラーナムタイプのアイコンを管理するUIです。
-        /// </summary>
-        [SerializeField]
-        private SetImage _mainPranamTypeImage;
-
-        /// <summary>
-        /// メインプラーナム名を管理するUIです。
-        /// </summary>
-        [SerializeField]
-        private SetTextMeshProUGUI _mainPranamNameText;
-
-        /// <summary>
-        /// サブプラーナムタイプのアイコンを管理するUIです。
-        /// </summary>
-        [SerializeField]
-        private SetImage _subPranamTypeImage;
-
-        /// <summary>
-        /// サブプラーナム名を管理するUIです。
-        /// </summary>
-        [SerializeField]
-        private SetTextMeshProUGUI _subPranamNameText;
+        private readonly SoloCharacterStatePresenter _presenter = new();
 
         /// <summary>
         /// 保存済みのキャラクター選択を
@@ -88,11 +42,6 @@ namespace PranaTactics.UI.Screens
         [Header("Debug")]
         [SerializeField]
         private bool _enableDebugLogging;
-
-        /// <summary>
-        /// 現在選択されているキャラクターデータです。
-        /// </summary>
-        private UnitParams _selectedCharacterData;
 
         /// <summary>
         /// 現在生成されているキャラクターモデルです。
@@ -115,8 +64,7 @@ namespace PranaTactics.UI.Screens
             get
             {
                 return IsCharacterSelected &&
-                    _selectedCharacterData != null &&
-                    SoloCharacterSelectionContext.HasSelection;
+                    _presenter.CanStart;
             }
         }
 
@@ -124,7 +72,7 @@ namespace PranaTactics.UI.Screens
         {
             get
             {
-                return _selectedCharacterData;
+                return _presenter.Selected;
             }
         }
 
@@ -236,7 +184,7 @@ namespace PranaTactics.UI.Screens
         protected override bool TryApplyCharacterSelection(
             UnitParams characterData)
         {
-            if (characterData == null)
+            if (characterData == null || !characterData.CanUsePlayer)
             {
                 return false;
             }
@@ -332,57 +280,7 @@ namespace PranaTactics.UI.Screens
                 return null;
             }
 
-            GameDataRepository repository =
-                GameDataRepository.Instance;
-
-            Sprite typeIcon =
-                repository != null
-                    ? repository.GetIconSprite(
-                        characterData.Type.ToString())
-                    : null;
-
-            _characterTypeImage?.SetSprite(
-                typeIcon,
-                k_LocalCharacterSlotIndex);
-
-            _characterNameText?.SetText(
-                characterData.UnitName,
-                k_LocalCharacterSlotIndex);
-
-            BindPranamSlots(characterData, repository);
-
-            if (_characterModelPreview == null)
-            {
-                return null;
-            }
-
-            return _characterModelPreview.GenerateCharacter(
-                characterData.ModelPrefab,
-                k_LocalCharacterSlotIndex);
-        }
-
-        /// <summary>
-        /// 欠損データがあってもスロット位置を維持して装備を表示します。
-        /// </summary>
-        private void BindPranamSlots(UnitParams character, GameDataRepository repository)
-        {
-            for (int slot = 0; slot < 8; slot++)
-            {
-                bool isMain = slot < 4;
-                int index = slot % 4;
-                PranamData pranam = null;
-                if (character != null && repository != null &&
-                    character.TryGetPranamName(isMain, index, out string name) &&
-                    !string.IsNullOrWhiteSpace(name) && !string.Equals(name, "NONE", StringComparison.OrdinalIgnoreCase))
-                {
-                    pranam = repository.GetPranamData(name);
-                }
-
-                SetImage image = isMain ? _mainPranamTypeImage : _subPranamTypeImage;
-                SetTextMeshProUGUI text = isMain ? _mainPranamNameText : _subPranamNameText;
-                image?.SetSprite(pranam != null ? pranam.Icon : null, index);
-                text?.SetText(pranam != null ? pranam.DisplayName : "—", index);
-            }
+            return _loadout.Render(_presenter.Present(characterData));
         }
 
         /// <summary>
@@ -399,7 +297,7 @@ namespace PranaTactics.UI.Screens
             out UnitParams characterData)
         {
             characterData =
-                _selectedCharacterData;
+                _presenter.Selected;
 
             return characterData != null;
         }
@@ -410,23 +308,9 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         protected override void OnSelectionCleared()
         {
-            _selectedCharacterData =
-                null;
-
-            _selectedCharacterModel =
-                null;
-
-            _characterTypeImage?.HideImage(
-                k_LocalCharacterSlotIndex);
-
-            _characterNameText?.HideText(
-                k_LocalCharacterSlotIndex);
-
-            BindPranamSlots(null, null);
-
-            _characterModelPreview?.ClearCharacters();
-
-            SoloCharacterSelectionContext.Clear();
+            _presenter.Clear();
+            _selectedCharacterModel = null;
+            _loadout.Clear(_presenter.Present(null));
 
             CharacterChanged?.Invoke(
                 null);
@@ -456,11 +340,7 @@ namespace PranaTactics.UI.Screens
                 SetCharacterUI(
                     characterData);
 
-            _selectedCharacterData =
-                characterData;
-
-            SoloCharacterSelectionContext.SetCharacter(
-                characterData.UnitName);
+            _presenter.Select(characterData);
 
             SetCharacterSelected(
                 true);
@@ -487,7 +367,7 @@ namespace PranaTactics.UI.Screens
         private void StartRestoreSelection()
         {
             if (!_restorePreviousSelection ||
-                !SoloCharacterSelectionContext.HasSelection ||
+                !_presenter.HasSavedSelection ||
                 _restoreSelectionCoroutine != null)
             {
                 return;
@@ -522,8 +402,14 @@ namespace PranaTactics.UI.Screens
         private IEnumerator RestoreSelectionWhenReady()
         {
             while (isActiveAndEnabled &&
-                GameDataRepository.Instance == null)
+                (GameDataRepository.Instance == null || !GameDataRepository.Instance.IsLoaded))
             {
+                if (GameDataRepository.Instance != null && GameDataRepository.Instance.InitializationError != null)
+                {
+                    _restoreSelectionCoroutine = null;
+                    yield break;
+                }
+
                 yield return null;
             }
 
@@ -531,7 +417,7 @@ namespace PranaTactics.UI.Screens
                 null;
 
             if (!isActiveAndEnabled ||
-                !SoloCharacterSelectionContext.HasSelection)
+                !_presenter.HasSavedSelection)
             {
                 yield break;
             }
@@ -545,13 +431,13 @@ namespace PranaTactics.UI.Screens
             }
 
             string characterName =
-                SoloCharacterSelectionContext.CharacterName;
+                _presenter.SavedName;
 
             UnitParams characterData =
                 repository.GetCharacterData(
                     characterName);
 
-            if (characterData == null)
+            if (characterData == null || !characterData.CanUsePlayer)
             {
                 Debug.LogWarning(
                     $"{nameof(SoloCharacterSelectUIManager)}: " +
@@ -560,7 +446,7 @@ namespace PranaTactics.UI.Screens
                     $" Character={characterName}",
                     this);
 
-                SoloCharacterSelectionContext.Clear();
+                _presenter.Clear();
 
                 yield break;
             }
@@ -572,33 +458,13 @@ namespace PranaTactics.UI.Screens
 
 #if UNITY_EDITOR
         /// <summary>
-        /// Inspectorに設定された参照を検証します。
+        /// 部品の設定漏れを確認します。
         /// </summary>
         private void OnValidate()
         {
-            if (_characterTypeImage == null)
+            if (_loadout == null)
             {
-                Debug.LogWarning(
-                    $"{nameof(SoloCharacterSelectUIManager)}: " +
-                    $"{nameof(_characterTypeImage)}が設定されていません。",
-                    this);
-            }
-
-            if (_characterNameText == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(SoloCharacterSelectUIManager)}: " +
-                    $"{nameof(_characterNameText)}が設定されていません。",
-                    this);
-            }
-
-            if (_characterModelPreview == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(SoloCharacterSelectUIManager)}: " +
-                    $"{nameof(_characterModelPreview)}が" +
-                    "設定されていません。",
-                    this);
+                Debug.LogWarning("ソロ選択の装備表示が設定されていません。", this);
             }
         }
 #endif

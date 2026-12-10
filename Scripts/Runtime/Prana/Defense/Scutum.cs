@@ -54,6 +54,35 @@ namespace PranaTactics.Prana
             transform.localScale =
                 _baseLocalScale *
                 scaleMultiplier;
+
+            ResizeToOwner(scaleMultiplier);
+        }
+
+        /// <summary>
+        /// 球形の表示と命中判定を、ユニット全体を包む大きさに揃えます。
+        /// </summary>
+        private void ResizeToOwner(float sideMultiplier)
+        {
+            if (!TryGetOwnerBodyRadius(out float bodyRadius))
+            {
+                return;
+            }
+
+            SphereCollider shield = GetComponentInChildren<SphereCollider>();
+            if (shield == null)
+            {
+                return;
+            }
+
+            Vector3 scale = shield.transform.lossyScale;
+            float worldRadius = shield.radius * Mathf.Max(
+                Mathf.Abs(scale.x),
+                Mathf.Max(Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
+            if (worldRadius > 0.0f)
+            {
+                float targetRadius = bodyRadius * k_BodyClearanceMultiplier * sideMultiplier;
+                transform.localScale *= targetRadius / worldRadius;
+            }
         }
 
         /// <summary>

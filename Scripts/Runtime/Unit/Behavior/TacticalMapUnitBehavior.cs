@@ -383,9 +383,7 @@ namespace PranaTactics.Unit
                 return;
             }
 
-            List<List<PranamData>> pranamLists =
-                repository.GetPranams(
-                    _unitStatus.UnitName);
+            List<List<PranamData>> pranamLists = GetPranamLists(repository);
 
             if (pranamLists == null ||
                 pranamLists.Count < 2)
@@ -411,6 +409,8 @@ namespace PranaTactics.Unit
 
             List<PranamData> mainPranams =
                 pranamLists[0];
+
+            _unitBehavior.ConfigureMovementEquipment(pranamLists);
 
             List<PranamData> subPranams =
                 pranamLists[1];
@@ -799,6 +799,8 @@ namespace PranaTactics.Unit
             slotObject.SetActive(
                 false);
 
+            RefreshPranamSlotRangeVisibility(slotObject, false);
+
             ResetPranamSlotTransform(
                 slotObject.transform);
 
@@ -853,6 +855,8 @@ namespace PranaTactics.Unit
                 pranamData,
                 yRotation);
 
+            ApplyAttackRangeStyle(slotObject, isMain);
+
             slotObject.SetActive(
                 true);
 
@@ -903,6 +907,26 @@ namespace PranaTactics.Unit
                     $" LocalScale={slotObject.transform.localScale}",
                     slotObject);
             }
+
+            RefreshPranamSlotRangeVisibility(slotObject, IsSameTeamAsLocalPlayer());
+        }
+
+        /// <summary>
+        /// 共通データの不透明度を戦術マップの攻撃範囲だけへ適用します。
+        /// </summary>
+        private static void ApplyAttackRangeStyle(GameObject slotObject, bool isMain)
+        {
+            MacroMapStyle style = Resources.Load<MacroMapStyle>("Rendering/Board/MacroMapStyle");
+            MeshRenderer renderer = slotObject.GetComponent<MeshRenderer>();
+            if (style == null || renderer == null)
+            {
+                return;
+            }
+
+            var properties = new MaterialPropertyBlock();
+            renderer.GetPropertyBlock(properties);
+            properties.SetFloat("_alpha", isMain ? style.MainAttackRangeOpacity : style.SubAttackRangeOpacity);
+            renderer.SetPropertyBlock(properties);
         }
 
         /// <summary>
@@ -1149,6 +1173,8 @@ namespace PranaTactics.Unit
                 ResetPranamSlotTransform(
                     slotObject.transform);
 
+                RefreshPranamSlotRangeVisibility(slotObject, false);
+
                 slotObject.SetActive(
                     false);
             }
@@ -1163,27 +1189,46 @@ namespace PranaTactics.Unit
             bool shouldShow =
                 IsSameTeamAsLocalPlayer();
 
-            PranamBase[] pranams =
-                GetComponentsInChildren<PranamBase>(
-                    true);
+            RefreshPranamRangeRootVisibility(_mainPranamSlotsRoot, shouldShow);
+            RefreshPranamRangeRootVisibility(_subPranamSlotsRoot, shouldShow);
+        }
 
-            foreach (PranamBase pranam in
-                    pranams)
+        /// <summary>
+        /// NONEおよび未初期化スロットも含め、攻撃範囲の描画状態を更新します。
+        /// </summary>
+        private static void RefreshPranamRangeRootVisibility(GameObject root, bool shouldShow)
+        {
+            if (root == null)
             {
-                if (pranam == null)
-                {
-                    continue;
-                }
-
-                MeshRenderer arcRenderer =
-                    pranam.GetComponent<MeshRenderer>();
-
-                if (arcRenderer != null)
-                {
-                    arcRenderer.enabled =
-                        shouldShow;
-                }
+                return;
             }
+
+            foreach (Transform slot in root.transform)
+            {
+                RefreshPranamSlotRangeVisibility(slot.gameObject, shouldShow);
+            }
+        }
+
+        /// <summary>
+        /// 実行可能な扇形を持つ兵装だけに攻撃範囲の描画を許可します。
+        /// </summary>
+        private static void RefreshPranamSlotRangeVisibility(GameObject slotObject, bool shouldShow)
+        {
+            if (slotObject == null)
+            {
+                return;
+            }
+
+            MeshRenderer renderer = slotObject.GetComponent<MeshRenderer>();
+            if (renderer == null)
+            {
+                return;
+            }
+
+            PranamBase pranam = slotObject.GetComponent<PranamBase>();
+            renderer.enabled = shouldShow &&
+                !string.Equals(slotObject.name, k_NonePranamName, StringComparison.OrdinalIgnoreCase) && pranam != null &&
+                pranam.RequiresArcInitialization && pranam.IsArcInitialized && pranam.IsRuntimeReady;
         }
 
         /// <summary>
@@ -1436,6 +1481,28 @@ namespace PranaTactics.Unit
         }
 
         /// <summary>
+        /// マス中心の補間に置き換えず、実際のミクロ位置を平面マップへ投影します。
+        /// </summary>
+        public void ApplyMicroMovementWorldPosition(Vector2Int coordinate, Vector3 microPosition)
+        {
+            BoardManager board = BoardManager.Instance;
+            if (board == null || !TryCalculateMoveTargetPosition(coordinate.x, coordinate.y, out Vector3 mapPosition))
+            {
+                return;
+            }
+
+            Vector3 microCenter = board.GetMicroPhaseHexCellPosition(coordinate.x, coordinate.y);
+            mapPosition.x += microPosition.x - microCenter.x;
+            mapPosition.z += microPosition.z - microCenter.z;
+            transform.position = mapPosition;
+            _currentCoordinate = coordinate;
+            _nextCoordinate = default;
+            _towardPosition = default;
+            _velocity = Vector3.zero;
+            _hasMoveTarget = false;
+        }
+
+        /// <summary>
         /// 指定された戦術マップ座標への補間移動を開始します。
         /// </summary>
         public override void LerpMoveToCoordinate(
@@ -1594,7 +1661,7 @@ namespace PranaTactics.Unit
                 return;
             }
 
-            List<List<PranamData>> lists = GameDataRepository.Instance.GetPranams(_unitStatus.UnitName);
+            List<List<PranamData>> lists = GetPranamLists(GameDataRepository.Instance);
 
             if (lists == null || lists.Count < 2)
             {
@@ -1603,6 +1670,53 @@ namespace PranaTactics.Unit
 
             RefreshControlledPranamSlots(_mainPranamSlotsRoot, _mainPranamBehavior, lists[0], true);
             RefreshControlledPranamSlots(_subPranamSlotsRoot, _subPranamBehavior, lists[1], false);
+        }
+
+        /// <summary>
+        /// 選択状態に依存せず、指定した発動元スロットの兵装データを取得します。
+        /// </summary>
+        /// <param name="slot">
+        /// 発射時に記録された、MainまたはSub内のスロット番号です。
+        /// </param>
+        public PranamData GetEquippedPranamData(bool isMain, int slot)
+        {
+            GameDataRepository repository = GameDataRepository.Instance;
+            if (_unitStatus == null || repository == null || slot < 0)
+            {
+                return null;
+            }
+
+            List<List<PranamData>> equipment = GetPranamLists(repository);
+            int sideIndex = isMain ? 0 : 1;
+            if (equipment == null || sideIndex >= equipment.Count || equipment[sideIndex] == null ||
+                slot >= equipment[sideIndex].Count)
+            {
+                return null;
+            }
+
+            return equipment[sideIndex][slot];
+        }
+
+        /// <summary>
+        /// 非選択スロットも含む移動用の装備設定を再読み込みします。
+        /// </summary>
+        internal void RefreshMovementEquipment()
+        {
+            if (_unitBehavior != null && GameDataRepository.Instance != null && _unitStatus != null)
+            {
+                _unitBehavior.ConfigureMovementEquipment(GetPranamLists(GameDataRepository.Instance));
+            }
+        }
+
+        /// <summary>
+        /// 生成時に指定した装備を優先し、未指定ならキャラクターの装備を取得します。
+        /// </summary>
+        private List<List<PranamData>> GetPranamLists(GameDataRepository repository)
+        {
+            UnitPranamLoadout loadout = GetComponentInParent<UnitPranamLoadout>();
+            return loadout != null
+                ? loadout.CreatePranamLists()
+                : repository.GetPranams(_unitStatus.UnitName);
         }
 
         private void RefreshControlledPranamSlots(
@@ -1838,6 +1952,12 @@ namespace PranaTactics.Unit
             {
                 ToggleMapMode();
             }
+
+            if (_isMapMode && !isInputBlocked && !PranaTactics.Tutorial.TutorialSession.BlocksInput &&
+                KeyboardBindingInput.IsPressed(SettingsManager.Current.Controls.MacroHeightDisplayKey))
+            {
+                BoardManager.Instance?.ToggleMapHeights();
+            }
         }
 
         /// <summary>
@@ -1920,6 +2040,12 @@ namespace PranaTactics.Unit
 
             minimapCamera.enabled =
                 true;
+
+            int mapSurfaceLayer = LayerMask.NameToLayer("Space");
+            if (mapSurfaceLayer >= 0)
+            {
+                minimapCamera.cullingMask |= 1 << mapSurfaceLayer;
+            }
 
             RenderTexture targetTexture =
                 minimapCamera.targetTexture;

@@ -1,5 +1,4 @@
 using UnityEngine;
-using UnityEngine.Serialization;
 
 namespace PranaTactics.Prana
 {
@@ -45,6 +44,14 @@ namespace PranaTactics.Prana
         /// 回転完了後の破棄処理を実行済みかどうかを示します。
         /// </summary>
         private bool _hasCompleted;
+        /// <summary>
+        /// Prefabに設定されたメイン斬撃の開始姿勢です。
+        /// </summary>
+        private Quaternion _startRotation;
+        /// <summary>
+        /// メインは正方向、サブは逆方向へ振ります。
+        /// </summary>
+        private float _rotationDirection = 1.0f;
 
         /// <summary>
         /// 必要なコンポーネントへの参照を取得します。
@@ -52,6 +59,7 @@ namespace PranaTactics.Prana
         private void Awake()
         {
             CacheReferences();
+            _startRotation = transform.localRotation;
         }
 
         /// <summary>
@@ -60,8 +68,18 @@ namespace PranaTactics.Prana
         /// </summary>
         private void OnEnable()
         {
+            InitializeSwing(true);
+        }
+
+        /// <summary>
+        /// メインの開始姿勢を保ち、サブは終点から逆方向へ斬撃を振ります。
+        /// </summary>
+        public void InitializeSwing(bool isMain)
+        {
             _currentAngle = 0.0f;
             _hasCompleted = false;
+            _rotationDirection = isMain ? 1.0f : -1.0f;
+            transform.localRotation = _startRotation * Quaternion.Euler(0.0f, 0.0f, isMain ? 0.0f : _rotationAngle);
         }
 
         /// <summary>
@@ -138,7 +156,7 @@ namespace PranaTactics.Prana
             transform.Rotate(
                 0.0f,
                 0.0f,
-                angle,
+                angle * _rotationDirection,
                 Space.Self);
         }
 

@@ -95,6 +95,10 @@ namespace PranaTactics.AI.Solo
                     return AiRoleIds.Gunner;
                 case AiUnitRole.Sniper:
                     return AiRoleIds.Sniper;
+                case AiUnitRole.Supporter:
+                    return AiRoleIds.Supporter;
+                case AiUnitRole.AllRounder:
+                    return AiRoleIds.AllRounder;
                 default:
                     return AiRoleIds.GenericSafe;
             }

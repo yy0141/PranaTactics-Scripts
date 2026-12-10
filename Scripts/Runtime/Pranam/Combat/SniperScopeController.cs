@@ -1,6 +1,8 @@
 using UnityEngine;
 using UnityEngine.UI;
 
+using PranaTactics.Rendering;
+
 namespace PranaTactics.Pranam
 {
     /// <summary>
@@ -65,10 +67,14 @@ namespace PranaTactics.Pranam
         [SerializeField]
         private Material _outsideBlurMaterial;
 
-#if UNITY_EDITOR || PV_CAPTURE
+#if UNITY_EDITOR || PV_CAPTURE || PRANAM_CAPTURE
         public GameObject CaptureAdsRoot => _adsRoot;
 
         public GameObject CaptureScopeRoot => _scopeRoot;
+
+        public Camera CaptureScopeCamera => _scopeCamera;
+
+        public Camera CaptureOutsideBlurCamera => _outsideBlurCamera;
 
 #endif
 
@@ -191,6 +197,11 @@ namespace PranaTactics.Pranam
                     $"{nameof(SniperScopeController)}: " +
                     "Main Cameraが設定されていません。",
                     this);
+            }
+
+            if (_mainCamera != null && !IsAiming)
+            {
+                _baseFieldOfView = _mainCamera.fieldOfView;
             }
 
             if (_scopeCamera == null)
@@ -319,7 +330,7 @@ namespace PranaTactics.Pranam
         /// </summary>
         public void EndAim()
         {
-            if (_mainCamera != null)
+            if (_mainCamera != null && _baseFieldOfView > 0.0f)
             {
                 _mainCamera.fieldOfView =
                     _baseFieldOfView;
@@ -359,6 +370,8 @@ namespace PranaTactics.Pranam
         /// </summary>
         private void InitializeScopeCamera()
         {
+            GameplayCameraBackground.Configure(_scopeCamera, false);
+
             if (_scopeCamera != null)
             {
                 _scopeCamera.enabled =
@@ -384,6 +397,8 @@ namespace PranaTactics.Pranam
         /// </summary>
         private void InitializeOutsideBlurCamera()
         {
+            GameplayCameraBackground.Configure(_outsideBlurCamera, false);
+
             if (_outsideBlurCamera != null)
             {
                 _outsideBlurCamera.enabled =

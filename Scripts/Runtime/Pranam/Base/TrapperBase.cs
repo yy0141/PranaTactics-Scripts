@@ -28,6 +28,8 @@ namespace PranaTactics.Pranam
 
         public TrapperPranamData TrapData => _trapData;
         public bool IsPlacementPending => _isPlacementPending;
+        public int PlacementCount { get; private set; }
+        internal Transform PranaWorldRoot => _pranamBehavior != null ? _pranamBehavior.PranaWorldRoot : null;
 
         /// <summary>
         /// 所有ユニットと罠データを検証し、対象検出用の扇形を無効化します。
@@ -37,6 +39,7 @@ namespace PranaTactics.Pranam
         {
             _isInitialized = false;
             _isPlacementPending = false;
+            PlacementCount = 0;
             if (unitBehavior == null || pranamBehavior == null ||
                 pranamData is not TrapperPranamData trapData || unitBehavior.GetMicroUnitBehavior() == null)
             {
@@ -106,6 +109,7 @@ namespace PranaTactics.Pranam
             }
 
             _pranamBehavior.ConsumeCosts(_playerId, _trapData.ActionPointCost, _trapData.PranaCost);
+            PlacementCount++;
             _pranamBehavior.SetRecoveryTime(IsMain, Number, _trapData.RecoveryTime);
             _unitBehavior.ApplyLockMovement(_trapData.RecoveryTime);
         }

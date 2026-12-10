@@ -2,8 +2,10 @@ using System.Collections.Generic;
 using UnityEngine;
 
 using PranaTactics.Controls;
+using PranaTactics.Board;
 using PranaTactics.Match;
 using PranaTactics.Match.Phases;
+using PranaTactics.UI.Gameplay;
 using PranaTactics.Unit;
 using PranaTactics.Pranam;
 
@@ -24,9 +26,27 @@ namespace PranaTactics.AI.Solo
 
         private const float k_SwitchUtilityMargin = 2.5f;
 
-        private const float k_MainFireInterval = 0.12f;
+        private const float k_MainFireInterval = 0.10f;
 
-        private const float k_SubFireInterval = 0.16f;
+        private const float k_SubFireInterval = 0.12f;
+
+        private const float k_FireLaneRefreshInterval = 0.12f;
+        private readonly Dictionary<(int TargetId, AiWeaponProfile Weapon), bool> _fireLaneCache = new();
+        private float _nextFireLaneRefresh;
+        private bool _isRelocatingSniper;
+        private bool _isHoldingPlannedSniperPosition;
+        private IReadOnlyList<Vector2Int> _plannedSniperPositions = System.Array.Empty<Vector2Int>();
+        private int _plannedSniperActionPointCost;
+        /// <summary>
+        /// マクロで交戦経路の後ろに確保した予備区間のマス数です。
+        /// </summary>
+        private int _reserveRouteSteps;
+
+        private int _nextSniperPositionIndex;
+        private float _sniperPositionHoldUntil;
+        private int _sniperShotsBeforeHold;
+
+        private const float k_SniperPositionHoldSeconds = 5.0f;
 
         /// <summary>
         /// 交戦機会や被弾の後、攻撃用スロットを維持する時間です。
@@ -106,6 +126,26 @@ namespace PranaTactics.AI.Solo
 
         private readonly AiDifficultyProfile _difficulty;
 
+        /// <summary>
+        /// 設置地点へ到着したときの経路予測と罠の再評価を担当します。
+        /// </summary>
+        private readonly AiTrapTacticsPlanner _trapPlanner = new();
+
+        /// <summary>
+        /// 同じ設置計画の入力を裁定待ちの間に再送しないための状態です。
+        /// </summary>
+        private bool _trapPlacementIssued;
+
+        /// <summary>
+        /// 発動して罠本体が消えても設置成功を確認できる、入力前の成功回数です。
+        /// </summary>
+        private int _trapPlacementCountBeforeRequest;
+
+        /// <summary>
+        /// 拒否された設置の再試行間隔です。
+        /// </summary>
+        private float _trapRetryTimer;
+
         private UnitBehavior _target;
 
         private string _teamTaskId = AiTeamTaskIds.EngagePrimary;
@@ -143,6 +183,41 @@ namespace PranaTactics.AI.Solo
         private float _subAttackSeconds;
 
         private float _reactionTimer;
+
+        /// <summary>
+        /// デコイの連続使用を避け、次に生成を検討する時刻です。
+        /// </summary>
+        private float _nextDecoyTime;
+
+        /// <summary>
+        /// 強化レーダーの索敵判断を再試行する時刻です。
+        /// </summary>
+        private float _nextRadarTime;
+
+        /// <summary>
+        /// 移動中の加速を再検討する時刻です。
+        /// </summary>
+        private float _nextAccelerationTime;
+
+        /// <summary>
+        /// 加速中も固定する発動元スロットと、予測された攻撃に対する退避の期間です。
+        /// </summary>
+        private AiWeaponProfile _accelerationSource;
+        private float _evasionUntil;
+        private float _nextEvasionTime;
+
+        /// <summary>
+        /// デコイを残した後、攻撃より隠密による離脱を優先する期間です。
+        /// </summary>
+        private float _decoyConcealUntil;
+
+        /// <summary>
+        /// 高台へ隠密接近した後、初弾の照準が整うまで待つ期間です。
+        /// </summary>
+        private float _altitudeAmbushUntil;
+
+        private bool IsAccelerating => _accelerationSource != null &&
+            BoardManager.Instance?.Acceleration?.IsActive(_self.PlayerId) == true;
 
         private float _mainAimError;
 
@@ -228,13 +303,33 @@ namespace PranaTactics.AI.Solo
 
         public void ApplyTacticalDirective(AiUnitTacticDirective directive)
         {
+            SetPlannedMovement(null);
+            _trapPlacementIssued = false;
+            _trapRetryTimer = 0.0f;
             _targetDecisionTimer = 0.0f;
+            _fireLaneCache.Clear();
+            _nextFireLaneRefresh = 0.0f;
             _tacticalDirective = directive != null ? directive.Clone() : null;
             SetTeamTask(_tacticalDirective != null ? _tacticalDirective.TaskId : AiTeamTaskIds.SelfPreserve);
             SetTarget(_tacticalDirective != null ? _tacticalDirective.Target : null);
             _isReadyForCoordinatedStrike = false;
             _isCoordinatedFireAuthorized = false;
         }
+
+        /// <summary>
+        /// マクロで決めた狙撃位置と予備区間をミクロの移動判断に引き継ぎます。
+        /// </summary>
+        internal void SetPlannedMovement(AiUnitPlan plan)
+        {
+            _plannedSniperPositions = plan == null ? System.Array.Empty<Vector2Int>() : plan.SniperPositions;
+            _plannedSniperActionPointCost = plan?.SniperActionPointCost ?? 0;
+            _reserveRouteSteps = plan?.ReserveRouteSteps ?? 0;
+            _nextSniperPositionIndex = 0;
+            _sniperPositionHoldUntil = 0.0f;
+            _isHoldingPlannedSniperPosition = false;
+        }
+
+        internal int ReserveRouteSteps => _reserveRouteSteps;
 
         public void SetCoordinatedFireAuthorization(bool authorized)
         {
@@ -258,6 +353,14 @@ namespace PranaTactics.AI.Solo
             _weaponDecisionTimer = 0.0f;
             _mainFireTimer = 0.0f;
             _subFireTimer = 0.0f;
+            _nextAccelerationTime = 0.0f;
+            _nextRadarTime = 0.0f;
+            _nextDecoyTime = 0.0f;
+            _accelerationSource = null;
+            _evasionUntil = 0.0f;
+            _nextEvasionTime = 0.0f;
+            _decoyConcealUntil = 0.0f;
+            _altitudeAmbushUntil = 0.0f;
             _mainAttackSeconds = 0.0f;
             _subAttackSeconds = 0.0f;
             _reactionTimer = _difficulty.ReactionTime;
@@ -322,6 +425,20 @@ namespace PranaTactics.AI.Solo
             _reactionTimer -= deltaTime;
 
             MicroUnitBehavior micro = _self.GetMicroUnitBehavior();
+            bool isHoldingSniperPosition = false;
+            bool shouldRelocate = false;
+            if (micro != null && unitManager.IsAIMoveEnabled(_self.PlayerId))
+            {
+                bool hasPlannedPosition = UpdatePlannedSniperPosition(micro, out isHoldingSniperPosition);
+                shouldRelocate = hasPlannedPosition ? !isHoldingSniperPosition : ShouldFollowSniperRelocationRoute(micro);
+            }
+
+            if (_isRelocatingSniper != shouldRelocate || _isHoldingPlannedSniperPosition != isHoldingSniperPosition)
+            {
+                _isRelocatingSniper = shouldRelocate;
+                _isHoldingPlannedSniperPosition = isHoldingSniperPosition;
+                _weaponDecisionTimer = 0.0f;
+            }
 
             if (micro != null && micro.IsSniperAimLocked)
             {
@@ -334,6 +451,35 @@ namespace PranaTactics.AI.Solo
             }
 
             AiWorldSnapshot snapshot = _worldState.BuildSnapshot(_self.GetTeamId());
+            bool hasVisibleOptionThreat = HasVisibleOptionThreat(snapshot);
+            UpdateAccelerationEvasion();
+            if (!_isHoldingPlannedSniperPosition && TryApplyAcceleration(ref state, hasVisibleOptionThreat))
+            {
+                return state;
+            }
+            bool prioritizeConcealment = HasObscura() && (hasVisibleOptionThreat ||
+                Time.time - _self.LastIncomingDamageTime <= 1.5f ||
+                _self.Status.CurrentHealth < _self.Status.MaxHealth * 0.55f);
+            if (!_isHoldingPlannedSniperPosition && !IsAccelerating && !_hasAttackOpportunity && prioritizeConcealment &&
+                TryApplyDecoyDeployment(ref state, snapshot, hasVisibleOptionThreat))
+            {
+                return state;
+            }
+            if (!_isHoldingPlannedSniperPosition && !IsAccelerating && Time.time >= _decoyConcealUntil &&
+                TryApplyRadarActivation(ref state, snapshot, hasVisibleOptionThreat))
+            {
+                return state;
+            }
+            if (!_isHoldingPlannedSniperPosition && !IsAccelerating && !_hasAttackOpportunity &&
+                TryApplyDecoyDeployment(ref state, snapshot, hasVisibleOptionThreat))
+            {
+                return state;
+            }
+            if (!IsAccelerating && Time.time >= _decoyConcealUntil && TryApplyTrapPlacement(ref state, snapshot))
+            {
+                return state;
+            }
+
             UnitBehavior validTarget = ResolveValidTarget(_target, snapshot);
 
             if (validTarget != _target)
@@ -367,6 +513,11 @@ namespace PranaTactics.AI.Solo
                 targetState != null &&
                 targetState.IsMoving,
                 targetState != null ? targetState.ObservedSpeed : 0.0f);
+            selectionContext.ObservedEnemies = snapshot.Enemies;
+            selectionContext.TargetPlayerId = targetState != null ? targetState.PlayerId : -1;
+            selectionContext.HasClearFireLane = weapon =>
+                (!_isRelocatingSniper || weapon.Data is not SniperPranamData) &&
+                (!_isHoldingPlannedSniperPosition || weapon.Data is SniperPranamData) && HasClearFireLane(_target, weapon);
 
             bool canAttackTarget = CanAttackTargetWithWeapons(
                 _mainWeapons, targetState, distance, directlyVisible, _self.GetUnitStatus().CurrentHealth) ||
@@ -450,8 +601,23 @@ namespace PranaTactics.AI.Solo
                 canSubFire &= _selectedSub != null && _selectedSub.UseMode == AiWeaponUseMode.Defense;
             }
 
+            if (canMainFire && canSubFire &&
+                _selectedMain?.UseMode == AiWeaponUseMode.Attack && _selectedSub?.UseMode == AiWeaponUseMode.Attack &&
+                !CanPreserveTacticalResources(_selectedMain, _selectedSub))
+            {
+                if (_selectedMainUtility >= _selectedSubUtility)
+                {
+                    canSubFire = false;
+                }
+                else
+                {
+                    canMainFire = false;
+                }
+            }
+
             ApplyMainFire(ref state, canMainFire);
             ApplySubFire(ref state, canSubFire);
+            ApplyMobileAttackMovement(ref state, canMainFire, canSubFire);
             ApplyStationaryAttackHold(
                 ref state,
                 CanUseWeapon(_selectedMain, distance, targetState, directlyVisible),
@@ -460,6 +626,499 @@ namespace PranaTactics.AI.Solo
             _subAttackSeconds += canSubFire && _selectedSub?.UseMode == AiWeaponUseMode.Attack ? deltaTime : 0.0f;
 
             return state;
+        }
+
+        /// <summary>
+        /// 移動時間を短縮できる経路でヴェロスを使い、効果中は発動元の兵装選択を維持します。
+        /// </summary>
+        private bool TryApplyAcceleration(ref UnitInputState state, bool hasVisibleThreat)
+        {
+            BoardAccelerationManager acceleration = BoardManager.Instance?.Acceleration;
+            if (acceleration == null)
+            {
+                return false;
+            }
+            if (acceleration.IsActive(_self.PlayerId))
+            {
+                state.IsStopping = false;
+                state.IsWalking = false;
+                return false;
+            }
+            if (_accelerationSource != null)
+            {
+                _accelerationSource = null;
+                _weaponDecisionTimer = 0.0f;
+            }
+            if (Time.time < _nextAccelerationTime || _reactionTimer > 0.0f ||
+                ((Time.time < _decoyConcealUntil || Time.time < _altitudeAmbushUntil) && Time.time >= _evasionUntil) ||
+                (_tacticalDirective != null && _tacticalDirective.SuppressWeaponUse) ||
+                _self.MicroUnitBehavior.IsMovementLocked || _self.MicroUnitBehavior.IsAirborne ||
+                _self.Status.MigrationPath == null || _self.Status.MigrationPath.Count == 0)
+            {
+                return false;
+            }
+            _nextAccelerationTime = Time.time + 0.5f;
+            if (_mainWeapons == null || _subWeapons == null)
+            {
+                RebuildWeaponProfiles();
+            }
+            foreach (List<AiWeaponProfile> side in new[] { _mainWeapons, _subWeapons })
+            {
+                if (side == null)
+                {
+                    continue;
+                }
+                foreach (AiWeaponProfile weapon in side)
+                {
+                    if (weapon?.RuntimePranam is not Accelerate accelerate || accelerate.Data == null ||
+                        !accelerate.IsRuntimeReady || !CanSpendOption(accelerate.Data) ||
+                        !ShouldUseAcceleration(weapon, accelerate.Data, hasVisibleThreat) ||
+                        !AiSlotSwitcher.TrySelect(_self, weapon.IsMain, weapon.Slot) || !accelerate.CanActivate())
+                    {
+                        continue;
+                    }
+                    if (weapon.IsMain)
+                    {
+                        _selectedMain = weapon;
+                    }
+                    else
+                    {
+                        _selectedSub = weapon;
+                    }
+                    state.IsStopping = false;
+                    state.IsWalking = false;
+                    _accelerationSource = weapon;
+                    _weaponDecisionTimer = 0.0f;
+                    ApplyMainFire(ref state, weapon.IsMain);
+                    ApplySubFire(ref state, !weapon.IsMain);
+                    _nextAccelerationTime = Time.time + accelerate.Data.Duration + accelerate.Data.RecoveryTime + 0.5f;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// オクルスで未知の敵を探し、過去位置を利用する場合は索敵範囲も確認します。
+        /// </summary>
+        private bool TryApplyRadarActivation(ref UnitInputState state, AiWorldSnapshot snapshot, bool hasVisibleThreat)
+        {
+            if (Time.time < _nextRadarTime || _reactionTimer > 0.0f || hasVisibleThreat ||
+                (_tacticalDirective != null && _tacticalDirective.SuppressWeaponUse) || _self.MicroUnitBehavior.IsMovementLocked ||
+                BoardManager.Instance?.Radars == null || BoardManager.Instance.Radars.IsActive(_self.PlayerId))
+            {
+                return false;
+            }
+            _nextRadarTime = Time.time + 0.5f;
+            if (_mainWeapons == null || _subWeapons == null)
+            {
+                RebuildWeaponProfiles();
+            }
+            foreach (List<AiWeaponProfile> side in new[] { _mainWeapons, _subWeapons })
+            {
+                if (side == null)
+                {
+                    continue;
+                }
+                foreach (AiWeaponProfile weapon in side)
+                {
+                    if (weapon?.RuntimePranam is not EnhancedRadar radar || radar.Data == null || !radar.IsRuntimeReady ||
+                        !CanSpendOption(radar.Data) || !NeedsRadarSearch(snapshot, radar.Data.Radius) ||
+                        !AiSlotSwitcher.TrySelect(_self, weapon.IsMain, weapon.Slot) || !radar.CanActivate())
+                    {
+                        continue;
+                    }
+                    if (weapon.IsMain)
+                    {
+                        _selectedMain = weapon;
+                    }
+                    else
+                    {
+                        _selectedSub = weapon;
+                    }
+                    _nextRadarTime = Time.time + Mathf.Max(radar.Data.Duration, radar.Data.RecoveryTime);
+                    state.IsStopping = true;
+                    state.IsWalking = false;
+                    ApplyMainFire(ref state, weapon.IsMain);
+                    ApplySubFire(ref state, !weapon.IsMain);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 敵を直接見ていないとき、シムラクルムを通常入力で生成して敵の索敵を惑わせます。
+        /// </summary>
+        private bool TryApplyDecoyDeployment(ref UnitInputState state, AiWorldSnapshot snapshot, bool hasVisibleThreat)
+        {
+            bool hasStealth = HasObscura();
+            bool underPressure = Time.time - _self.LastIncomingDamageTime <= 1.5f ||
+                Time.time < _engagementUntil || _self.Status.CurrentHealth < _self.Status.MaxHealth * 0.55f;
+            bool isMoving = _self.Status.HasMigrationPath || _tacticalDirective?.ForceReposition == true;
+            if (Time.time < _nextDecoyTime || !AiOptionTacticsPolicy.ShouldDeployDecoy(
+                    HasLivingOptionContact(snapshot), hasStealth, hasVisibleThreat, isMoving, underPressure) ||
+                _reactionTimer > 0.0f ||
+                (_tacticalDirective != null && _tacticalDirective.SuppressWeaponUse) || _self.MicroUnitBehavior.IsMovementLocked)
+            {
+                return false;
+            }
+            if (_mainWeapons == null || _subWeapons == null)
+            {
+                RebuildWeaponProfiles();
+            }
+            _nextDecoyTime = Time.time + 0.5f;
+            foreach (List<AiWeaponProfile> side in new[] { _mainWeapons, _subWeapons })
+            {
+                if (side == null)
+                {
+                    continue;
+                }
+                foreach (AiWeaponProfile weapon in side)
+                {
+                    if (weapon?.RuntimePranam is not Decoy decoy || decoy.Data == null ||
+                        !decoy.IsRuntimeReady || !CanSpendOption(decoy.Data) ||
+                        BoardManager.Instance?.Decoys == null ||
+                        !BoardManager.Instance.Decoys.CanDeploy(_self.PlayerId, decoy.Data.MaximumPerTurn))
+                    {
+                        continue;
+                    }
+                    if (!AiSlotSwitcher.TrySelect(_self, weapon.IsMain, weapon.Slot) || !decoy.CanDeploy())
+                    {
+                        continue;
+                    }
+                    if (weapon.IsMain)
+                    {
+                        _selectedMain = weapon;
+                    }
+                    else
+                    {
+                        _selectedSub = weapon;
+                    }
+                    _nextDecoyTime = Time.time + Mathf.Max(hasStealth ? 8.0f : 4.0f, decoy.Data.RecoveryTime);
+                    if (hasStealth)
+                    {
+                        _decoyConcealUntil = Time.time + decoy.Data.RecoveryTime + 3.0f;
+                        _useStealthOutsideCombat = true;
+                        _weaponDecisionTimer = 0.0f;
+                        AiWeaponProfile stealth = _weaponSelector.SelectNonCombatSlot(
+                            weapon.IsMain ? _subWeapons : _mainWeapons, true);
+                        if (stealth?.RuntimePranam is Obscura obscura &&
+                            AiSlotSwitcher.TrySelect(_self, stealth.IsMain, stealth.Slot))
+                        {
+                            obscura.SetAutomaticActivationAllowed(true);
+                            ActivateSelectedStealth(stealth);
+                            if (stealth.IsMain)
+                            {
+                                _selectedMain = stealth;
+                            }
+                            else
+                            {
+                                _selectedSub = stealth;
+                            }
+                        }
+                    }
+                    state.IsStopping = true;
+                    state.IsWalking = false;
+                    ApplyMainFire(ref state, weapon.IsMain);
+                    ApplySubFire(ref state, !weapon.IsMain);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 加速が移動攻撃、退避または移動時間の短縮に役立つか確認します。
+        /// </summary>
+        private bool ShouldUseAcceleration(AiWeaponProfile source, AcceleratePranamData data, bool hasVisibleThreat)
+        {
+            if (IsFollowingReserveRoute && !hasVisibleThreat && Time.time >= _evasionUntil)
+            {
+                return false;
+            }
+
+            List<AiWeaponProfile> opposite = source.IsMain ? _subWeapons : _mainWeapons;
+            bool movingAttack = hasVisibleThreat && opposite != null && opposite.Exists(IsMobileAttack);
+            float distance = GetRemainingRouteDistance();
+            return AiOptionTacticsPolicy.ShouldAccelerateInCombat(_self.Status.MoveSpeed, data.GroundMoveSpeed,
+                    distance, movingAttack, Time.time < _evasionUntil) ||
+                (!hasVisibleThreat && AiOptionTacticsPolicy.ShouldAccelerate(_self.Status.MoveSpeed, data.GroundMoveSpeed,
+                    data.Duration, data.RecoveryTime, distance));
+        }
+
+        /// <summary>
+        /// キャラクターロールではなく兵装データから、移動攻撃に使える兵装を判定します。
+        /// </summary>
+        private static bool IsMobileAttack(AiWeaponProfile weapon)
+        {
+            return weapon != null && weapon.IsUsable && weapon.UseMode == AiWeaponUseMode.Attack &&
+                (weapon.Data is GunnerPranamData or ShooterPranamData ||
+                    (weapon.Data is AttackerPranamData && !weapon.HasAbilityTag(AiAbilityTags.HighCommitment)));
+        }
+
+        /// <summary>
+        /// 未選択スロットも含め、オブスクラを併用できるか確認します。
+        /// </summary>
+        private bool HasObscura()
+        {
+            return _mainWeapons?.Exists(weapon => weapon?.RuntimePranam is Obscura) == true ||
+                _subWeapons?.Exists(weapon => weapon?.RuntimePranam is Obscura) == true;
+        }
+
+        /// <summary>
+        /// 攻撃や罠の危険から予定経路に沿って離れられる場合に、加速を優先します。
+        /// </summary>
+        private void UpdateAccelerationEvasion()
+        {
+            UnitManager units = UnitManager.Instance;
+            BoardManager owner = BoardManager.Instance;
+            if (Time.time < _nextEvasionTime || units == null || owner == null || !units.IsAIMoveEnabled(_self.PlayerId) ||
+                !_self.Status.TryGetNextMigrationCoordinate(out Vector2Int next) ||
+                _self.MicroUnitBehavior.IsMovementLocked || _self.MicroUnitBehavior.IsAirborne ||
+                (_mainWeapons?.Exists(weapon => weapon?.Data is AcceleratePranamData) != true &&
+                    _subWeapons?.Exists(weapon => weapon?.Data is AcceleratePranamData) != true))
+            {
+                return;
+            }
+            _nextEvasionTime = Time.time + 0.25f;
+            var board = new AiBoardAdapter();
+            Vector2Int current = _self.MicroUnitBehavior.GetCurrentCoordinate();
+            float spacing = board.GetCellSpacing(current);
+            Vector3 offset = _self.TacticalMapUnitBehavior.transform.position - _self.MicroUnitBehavior.transform.position;
+            var threats = new List<AiEvasionThreat>();
+            _attackPrediction ??= _self.MicroUnitBehavior.GetAttackPrediction();
+            if (_attackPrediction != null)
+            {
+                foreach (AttackPrediction.ThreatCluster cluster in _attackPrediction.CurrentClusters)
+                {
+                    if (cluster.Count > 0 && cluster.NearestTimeToImpact <= 1.5f)
+                    {
+                        threats.Add(new AiEvasionThreat
+                        {
+                            Position = cluster.PredictedImpactPosition + offset,
+                            Radius = spacing * 1.25f
+                        });
+                    }
+                }
+            }
+            if (owner?.Traps != null)
+            {
+                foreach (BoardTrapThreat trap in owner.Traps.CaptureTriggeredThreats(_self.PlayerId))
+                {
+                    threats.Add(new AiEvasionThreat
+                    {
+                        Position = board.GetWorldPosition(new Vector2Int(trap.X, trap.Y)),
+                        Radius = Mathf.Max(spacing * 1.5f, trap.Radius)
+                    });
+                }
+            }
+            if (AiMicroEvasionPlanner.IsSaferStep(board.GetWorldPosition(current), board.GetWorldPosition(next), threats))
+            {
+                _evasionUntil = Time.time + 2.0f;
+                _nextAccelerationTime = Mathf.Min(_nextAccelerationTime, Time.time);
+            }
+        }
+
+        /// <summary>
+        /// 移動継続用の行動力と生存用のプラーナを残して補助兵装を使えるか確認します。
+        /// </summary>
+        private bool CanSpendOption(OptionPranamData data)
+        {
+            int reserve = _self.Status.HasMigrationPath ? _self.Status.MoveProactivenessCost : 0;
+            if (Time.time < _evasionUntil)
+            {
+                int unpaidSteps = _self.Status.MigrationPath.Count - (_self.Status.IsMovable ? 1 : 0);
+                reserve *= Mathf.Clamp(unpaidSteps, 1, 2);
+            }
+            return data != null && AiOptionTacticsPolicy.CanSpend(_self.Status.Proactiveness, data.ActionPointCost,
+                _self.Status.CurrentHealth, _self.Status.MaxHealth, data.PranaCost, reserve);
+        }
+
+        /// <summary>
+        /// 補助兵装のために直接見えている敵への交戦を中断しないようにします。
+        /// </summary>
+        private bool HasVisibleOptionThreat(AiWorldSnapshot snapshot)
+        {
+            foreach (AiPublicUnitState enemy in snapshot.Enemies)
+            {
+                if (enemy != null && enemy.IsAlive && enemy.ContactState >= AiContactState.MapTracked &&
+                    enemy.Unit != null && AiVisibilityEvaluator.CanDirectlySee(_self, enemy.Unit))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 全敵の撃破後にはデコイを生成しません。
+        /// </summary>
+        private static bool HasLivingOptionContact(AiWorldSnapshot snapshot)
+        {
+            foreach (AiPublicUnitState enemy in snapshot.Enemies)
+            {
+                if (enemy != null && enemy.IsAlive)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 未知の敵は現在地の周囲を走査し、過去に見た敵は記録された位置だけで有用性を判断します。
+        /// </summary>
+        private bool NeedsRadarSearch(AiWorldSnapshot snapshot, float radius)
+        {
+            Vector3 center = _self.TacticalMapUnitBehavior.transform.position;
+            foreach (AiPublicUnitState enemy in snapshot.Enemies)
+            {
+                if (enemy == null || !enemy.IsAlive)
+                {
+                    continue;
+                }
+                if (enemy.ContactState == AiContactState.Unknown)
+                {
+                    return true;
+                }
+                if (enemy.ContactState == AiContactState.LastKnown && AiOptionTacticsPolicy.IsSearchPositionInRange(
+                    enemy.MapWorldPosition.x - center.x, enemy.MapWorldPosition.z - center.z, radius))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 段差を含む残りの経路の水平距離を集計します。
+        /// </summary>
+        private float GetRemainingRouteDistance()
+        {
+            BoardManager board = BoardManager.Instance;
+            if (board == null)
+            {
+                return 0.0f;
+            }
+            float distance = 0.0f;
+            Vector3 previous = _self.MicroUnitBehavior.transform.position;
+            foreach (Vector2Int coordinate in _self.Status.MigrationPath)
+            {
+                HexCell cell = board.GetMicroPhaseHexCell(coordinate.x, coordinate.y);
+                if (cell == null)
+                {
+                    break;
+                }
+                Vector3 position = cell.transform.position;
+                distance += Vector3.ProjectOnPlane(position - previous, Vector3.up).magnitude;
+                previous = position;
+            }
+            return distance;
+        }
+
+        /// <summary>
+        /// 設置指示の到着時にだけ罠入力を生成し、成功後は攻撃兵装へ戻します。
+        /// </summary>
+        private bool TryApplyTrapPlacement(ref UnitInputState state, AiWorldSnapshot snapshot)
+        {
+            if (_tacticalDirective == null || !_tacticalDirective.HasTrapPlacement ||
+                _tacticalDirective.SuppressWeaponUse)
+            {
+                return false;
+            }
+
+            _trapRetryTimer -= Time.deltaTime;
+            if (_mainWeapons == null || _subWeapons == null)
+            {
+                RebuildWeaponProfiles();
+            }
+
+            List<AiWeaponProfile> weapons = _tacticalDirective.TrapIsMain ? _mainWeapons : _subWeapons;
+            AiWeaponProfile weapon = weapons?.Find(candidate => candidate.Slot == _tacticalDirective.TrapSlot &&
+                AiId.Equals(candidate.WeaponDefinitionId, _tacticalDirective.TrapWeaponDefinitionId));
+            if (weapon?.RuntimePranam is not TrapperBase trap)
+            {
+                CompleteTrapPlacement();
+                return false;
+            }
+
+            if (trap.IsPlacementPending)
+            {
+                state.IsStopping = true;
+                state.IsWalking = false;
+                ApplyReleases(ref state, false, false);
+                return true;
+            }
+
+            if (_trapPlacementIssued)
+            {
+                if (trap.PlacementCount > _trapPlacementCountBeforeRequest)
+                {
+                    CompleteTrapPlacement();
+                    return false;
+                }
+
+                _trapPlacementIssued = false;
+                _trapRetryTimer = 0.5f;
+            }
+
+            MicroUnitBehavior micro = _self.GetMicroUnitBehavior();
+            if (weapon.Data is TrapperPranamData trapData &&
+                (!_self.GetUnitStatus().CanAffordProactiveness(trapData.ActionPointCost) ||
+                _self.GetUnitStatus().CurrentHealth - trapData.PranaCost < _self.GetUnitStatus().MaxHealth * 0.15f))
+            {
+                CompleteTrapPlacement();
+                return false;
+            }
+
+            if (micro == null || micro.GetCurrentCoordinate() != _tacticalDirective.TrapCoordinate ||
+                _trapRetryTimer > 0.0f || _reactionTimer > 0.0f || micro.IsMovementLocked || !trap.CanPlaceTrap())
+            {
+                return false;
+            }
+
+            if (!_trapPlanner.IsPlacementUseful(_self, snapshot, weapon, _hasAttackOpportunity))
+            {
+                CompleteTrapPlacement();
+                return false;
+            }
+
+            if (!AiSlotSwitcher.TrySelect(_self, weapon.IsMain, weapon.Slot))
+            {
+                return false;
+            }
+
+            if (weapon.IsMain)
+            {
+                _selectedMain = weapon;
+            }
+            else
+            {
+                _selectedSub = weapon;
+            }
+
+            ApplyReleases(ref state, false, false);
+            state.IsPrimaryPressed = weapon.IsMain;
+            state.IsSecondaryPressed = !weapon.IsMain;
+            state.IsStopping = true;
+            state.IsWalking = false;
+            _isReadyForCoordinatedStrike = false;
+            _trapPlacementCountBeforeRequest = trap.PlacementCount;
+            _trapPlacementIssued = true;
+            return true;
+        }
+
+        /// <summary>
+        /// 設置成功または計画失効後に通常の交戦判断を再開します。
+        /// </summary>
+        private void CompleteTrapPlacement()
+        {
+            _tacticalDirective.HasTrapPlacement = false;
+            _tacticalDirective.UseCombatRange = true;
+            _trapPlacementIssued = false;
+            _weaponDecisionTimer = 0.0f;
+            SetTeamTask(AiTeamTaskIds.EngagePrimary);
         }
 
         /// <summary>
@@ -614,9 +1273,21 @@ namespace PranaTactics.AI.Solo
         /// </summary>
         private void PrepareStealthCandidates(ref AiWeaponProfile main, ref AiWeaponProfile sub, bool attackReady)
         {
+            if (IsAccelerating)
+            {
+                _shouldMaintainStealth = false;
+                SetStealthActivation(_mainWeapons, false);
+                SetStealthActivation(_subWeapons, false);
+                return;
+            }
             bool hasStealth = _weaponSelector.SelectNonCombatSlot(_mainWeapons, true)?.RuntimePranam is Obscura ||
                 _weaponSelector.SelectNonCombatSlot(_subWeapons, true)?.RuntimePranam is Obscura;
-            _shouldMaintainStealth = AiSurvivalPolicy.ShouldMaintainStealth(
+            if (hasStealth && IsAltitudeApproach())
+            {
+                _altitudeAmbushUntil = Time.time + 3.0f;
+            }
+            bool altitudeAmbush = Time.time < _altitudeAmbushUntil && !attackReady;
+            _shouldMaintainStealth = (hasStealth && (Time.time < _decoyConcealUntil || altitudeAmbush)) || AiSurvivalPolicy.ShouldMaintainStealth(
                 hasStealth && _useStealthOutsideCombat,
                 attackReady || Time.time < _engagementUntil ||
                     AiSurvivalPolicy.ShouldRemainRevealed(Time.time - _self.LastAttackTime),
@@ -627,6 +1298,29 @@ namespace PranaTactics.AI.Solo
             {
                 ApplyConcealmentCandidates(ref main, ref sub);
             }
+        }
+
+        /// <summary>
+        /// アルトゥスを装備し、現在より高い建物へ向かう指定済み経路を移動しているか確認します。
+        /// </summary>
+        private bool IsAltitudeApproach()
+        {
+            BoardManager board = BoardManager.Instance;
+            Vector2Int current = _self.MicroUnitBehavior.GetCurrentCoordinate();
+            HexCell origin = board != null ? board.GetMicroPhaseHexCell(current.x, current.y) : null;
+            if (origin == null || _self.MaximumClimbStep <= _self.NormalMaximumClimbStep)
+            {
+                return false;
+            }
+            foreach (Vector2Int coordinate in _self.Status.MigrationPath)
+            {
+                HexCell cell = board.GetMicroPhaseHexCell(coordinate.x, coordinate.y);
+                if (cell != null && cell.GetFloor() > origin.GetFloor())
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -716,6 +1410,10 @@ namespace PranaTactics.AI.Solo
             bool mainSniper = IsSniperWithinRange(_selectedMain, distance);
             bool subSniper = IsSniperWithinRange(_selectedSub, distance);
             bool shouldUseMain = mainSniper || !subSniper;
+            if (IsAccelerating)
+            {
+                shouldUseMain = !_accelerationSource.IsMain;
+            }
 
             if (!mainSniper && !subSniper && _selectedMain == null && _selectedSub != null)
             {
@@ -785,6 +1483,16 @@ namespace PranaTactics.AI.Solo
             float cautionChance = Mathf.Lerp(0.42f, 0.18f, movementDutyRatio);
             float selection = SampleMovement01(11);
             float durationSample = SampleMovement01(12);
+            float remainingTime = HUDManager.Instance?.PhaseRemainingSeconds ?? 0.0f;
+            bool canPaceRoute = (_hasAttackOpportunity || IsFollowingReserveRoute) && _self.Status.HasMigrationPath &&
+                _self.MicroUnitBehavior != null && remainingTime > 0.0f;
+            float remainingDistance = canPaceRoute ? GetRemainingRouteDistance() : 0.0f;
+            bool shouldPaceRoute = canPaceRoute && remainingDistance < _self.Status.MoveSpeed * remainingTime * 0.6f;
+            if (IsFollowingReserveRoute && canPaceRoute && _self.Status.WalkMoveSpeed > 0.0f)
+            {
+                float walkDuty = remainingDistance / (_self.Status.WalkMoveSpeed * remainingTime);
+                stopChance = Mathf.Max(stopChance, Mathf.Clamp(1.0f - walkDuty, 0.0f, 0.75f));
+            }
 
             if (selection < stopChance)
             {
@@ -793,7 +1501,7 @@ namespace PranaTactics.AI.Solo
 
                 _movementPaceTimer = Mathf.Lerp(0.15f, maximumStopDuration, durationSample);
             }
-            else if (selection < stopChance + cautionChance)
+            else if (selection < stopChance + cautionChance || shouldPaceRoute)
             {
                 _movementPace = MovementPace.Caution;
                 _movementPaceTimer = Mathf.Lerp(0.65f, 1.60f, durationSample);
@@ -807,18 +1515,45 @@ namespace PranaTactics.AI.Solo
             _movementDecisionSequence++;
         }
 
+        private bool IsFollowingReserveRoute => _self.Status.HasMigrationPath &&
+            _self.Status.MigrationPath.Count <= _reserveRouteSteps;
+
+        private bool IsWaitingAtTrap => _tacticalDirective?.HasTrapPlacement == true &&
+            _self.MicroUnitBehavior != null &&
+            _self.MicroUnitBehavior.GetCurrentCoordinate() == _tacticalDirective.TrapCoordinate;
+
         /// <summary>
         /// 移動速度の強弱を既存の停止・歩行入力へ変換します。
         /// 通常攻撃中もこの入力は維持されます。
         /// </summary>
         private void ApplyMovementPace(ref UnitInputState state)
         {
-            if (AiCombatDecisionPolicy.ShouldKeepMoving(
-                _hasAttackOpportunity,
-                _tacticalDirective != null &&
-                _tacticalDirective.ForceReposition,
-                _tacticalDirective != null &&
-                _tacticalDirective.SuppressWeaponUse))
+            if (_isHoldingPlannedSniperPosition || (_self != null && _self.IsGravityRestrained))
+            {
+                state.IsStopping = true;
+                state.IsWalking = false;
+                return;
+            }
+            if (IsAccelerating || Time.time < _evasionUntil || _isRelocatingSniper)
+            {
+                state.IsStopping = false;
+                state.IsWalking = false;
+                return;
+            }
+
+            if (IsWaitingAtTrap)
+            {
+                state.IsStopping = true;
+                state.IsWalking = false;
+                return;
+            }
+
+            bool followsTacticalRoute = !IsFollowingReserveRoute;
+            bool needsTrapMovement = _tacticalDirective?.HasTrapPlacement == true ||
+                (_tacticalDirective?.HasTrapReturn == true && followsTacticalRoute);
+            if (needsTrapMovement || (followsTacticalRoute && AiCombatDecisionPolicy.ShouldKeepMoving(
+                _hasAttackOpportunity, _tacticalDirective?.ForceReposition == true,
+                _tacticalDirective?.SuppressWeaponUse == true)))
             {
                 state.IsStopping = false;
                 state.IsWalking = false;
@@ -827,7 +1562,8 @@ namespace PranaTactics.AI.Solo
             }
 
             state.IsStopping = _movementPace == MovementPace.ShortHold;
-            state.IsWalking = !state.IsStopping && _movementPace == MovementPace.Caution;
+            state.IsWalking = !state.IsStopping &&
+                (_movementPace == MovementPace.Caution || (IsFollowingReserveRoute && !_hasAttackOpportunity));
         }
 
         /// <summary>
@@ -836,6 +1572,22 @@ namespace PranaTactics.AI.Solo
         /// </summary>
         private void ApplyStationaryAttackHold(ref UnitInputState state, bool canMainFire, bool canSubFire)
         {
+            if (IsAccelerating || Time.time < _evasionUntil || _isRelocatingSniper)
+            {
+                return;
+            }
+            if (_tacticalDirective != null && (_tacticalDirective.HasTrapPlacement ||
+                (_tacticalDirective.HasTrapReturn && _self.GetMicroUnitBehavior() != null &&
+                _self.GetMicroUnitBehavior().GetCurrentCoordinate() != _tacticalDirective.TrapReturnCoordinate)))
+            {
+                return;
+            }
+
+            if (_tacticalDirective != null && (_tacticalDirective.SuppressWeaponUse || _tacticalDirective.ForceReposition))
+            {
+                return;
+            }
+
             bool mainRequiresHold = canMainFire && RequiresStationaryAttack(_selectedMain);
             bool subRequiresHold = canSubFire && RequiresStationaryAttack(_selectedSub);
 
@@ -850,7 +1602,12 @@ namespace PranaTactics.AI.Solo
 
         private bool RequiresStationaryAttack(AiWeaponProfile weapon)
         {
-            if (weapon != null && weapon.HasAbilityTag(AiAbilityTags.HighCommitment))
+            if (weapon?.Data is GunnerPranamData or ShooterPranamData)
+            {
+                return false;
+            }
+
+            if (weapon?.Data is SniperPranamData || weapon?.HasAbilityTag(AiAbilityTags.HighCommitment) == true)
             {
                 return true;
             }
@@ -858,6 +1615,77 @@ namespace PranaTactics.AI.Solo
             AiRoleProfile profile = RoleProfile;
 
             return profile != null && profile.MovementDutyRatio < 0.70f;
+        }
+
+        /// <summary>
+        /// 移動中の銃撃・射出では、短時間停止の代わりに歩きながら撃ちます。
+        /// </summary>
+        private void ApplyMobileAttackMovement(ref UnitInputState state, bool canMainFire, bool canSubFire)
+        {
+            if (!state.IsStopping || IsWaitingAtTrap || _self.IsGravityRestrained || !_self.Status.HasMigrationPath ||
+                !((canMainFire && _selectedMain?.Data is GunnerPranamData or ShooterPranamData) ||
+                  (canSubFire && _selectedSub?.Data is GunnerPranamData or ShooterPranamData)))
+            {
+                return;
+            }
+
+            state.IsStopping = false;
+            state.IsWalking = true;
+        }
+
+        /// <summary>
+        /// 同じ位置から2回狙撃した後は、マクロで決めた経路を先に進みます。
+        /// </summary>
+        private bool ShouldFollowSniperRelocationRoute(MicroUnitBehavior micro)
+        {
+            return _self.Status.HasMigrationPath &&
+                _self.SniperShotCount >= AiCombatDecisionPolicy.k_SniperShotsBeforeRelocation &&
+                _self.SniperFiringCell is Vector2Int firingCell &&
+                BoardTrapRegistry.GetHexDistance(firingCell, micro.GetCurrentCoordinate()) <
+                    AiCombatDecisionPolicy.k_SniperRelocationDistance;
+        }
+
+        /// <summary>
+        /// 狙撃位置で一発を試み、発射した時点または待機の上限で次の位置へ進みます。
+        /// </summary>
+        private bool UpdatePlannedSniperPosition(MicroUnitBehavior micro, out bool shouldHold)
+        {
+            shouldHold = false;
+            Vector2Int current = micro.GetCurrentCoordinate();
+            while (_nextSniperPositionIndex < _plannedSniperPositions.Count)
+            {
+                Vector2Int position = _plannedSniperPositions[_nextSniperPositionIndex];
+                if (current == position)
+                {
+                    int shotsAtPosition = _self.SniperFiringCell == position ? _self.SniperShotCount : 0;
+                    if (_sniperPositionHoldUntil <= 0.0f)
+                    {
+                        _sniperPositionHoldUntil = Time.time + k_SniperPositionHoldSeconds;
+                        _sniperShotsBeforeHold = shotsAtPosition;
+                    }
+
+                    if (shotsAtPosition <= _sniperShotsBeforeHold && Time.time < _sniperPositionHoldUntil)
+                    {
+                        shouldHold = true;
+                        return true;
+                    }
+                }
+                else
+                {
+                    foreach (Vector2Int remainingCell in _self.Status.MigrationPath)
+                    {
+                        if (remainingCell == position)
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                _nextSniperPositionIndex++;
+                _sniperPositionHoldUntil = 0.0f;
+            }
+
+            return false;
         }
 
         private float SampleMovement01(int channel)
@@ -973,6 +1801,27 @@ namespace PranaTactics.AI.Solo
                 attackAuthorized,
                 Time.time - _lastReadyAttackTime);
             PrepareStealthCandidates(ref mainCandidate, ref subCandidate, attackReady || canContinueAttack);
+            if (IsAccelerating)
+            {
+                List<AiWeaponProfile> opposite = _accelerationSource.IsMain ? _subWeapons : _mainWeapons;
+                List<AiWeaponProfile> mobile = opposite?.FindAll(IsMobileAttack);
+                AiWeaponProfile attack = _weaponSelector.SelectBest(roleId, mobile, distance, currentPrana, maximumPrana,
+                    selectionContext, out float utility, availableActionPoints: _self.Status.Proactiveness);
+                if (_accelerationSource.IsMain)
+                {
+                    mainCandidate = _accelerationSource;
+                    mainUtility = float.PositiveInfinity;
+                    subCandidate = attack ?? subCandidate;
+                    subUtility = attack != null ? utility : subUtility;
+                }
+                else
+                {
+                    subCandidate = _accelerationSource;
+                    subUtility = float.PositiveInfinity;
+                    mainCandidate = attack ?? mainCandidate;
+                    mainUtility = attack != null ? utility : mainUtility;
+                }
+            }
             int previousMainSlot = _selectedMain != null ? _selectedMain.Slot : -1;
             int previousSubSlot = _selectedSub != null ? _selectedSub.Slot : -1;
 
@@ -1089,7 +1938,10 @@ namespace PranaTactics.AI.Solo
             bool directlyVisible)
         {
             if (weapon == null || !weapon.IsUsable || weapon.UseMode != AiWeaponUseMode.Attack ||
-                _combatStance == AiCombatStance.Conceal || targetState == null || distance < weapon.MinimumRange ||
+                (_isRelocatingSniper && weapon.Data is SniperPranamData) ||
+                (_isHoldingPlannedSniperPosition && weapon.Data is not SniperPranamData) ||
+                (_combatStance == AiCombatStance.Conceal && !IsAccelerating) ||
+                (IsAccelerating && !IsMobileAttack(weapon)) || targetState == null || distance < weapon.MinimumRange ||
                 distance > weapon.MaximumRange)
             {
                 return false;
@@ -1097,6 +1949,12 @@ namespace PranaTactics.AI.Solo
 
             if (targetState.ContactState == AiContactState.LastKnown ||
                 targetState.ContactState == AiContactState.Unknown)
+            {
+                return false;
+            }
+
+            if (Time.time < _evasionUntil &&
+                AiReflection.ReadFloat(weapon.Data, 0.0f, "RecoveryTime", "_recoveryTime") > 0.0f)
             {
                 return false;
             }
@@ -1115,7 +1973,53 @@ namespace PranaTactics.AI.Solo
             float currentPrana = _self.GetUnitStatus().CurrentHealth;
 
             return currentPrana + 0.001f >= weapon.PranaCost &&
-                _self.GetUnitStatus().CanAffordProactiveness(weapon.RequiredActionPointCost);
+                _self.GetUnitStatus().CanAffordProactiveness(weapon.RequiredActionPointCost) &&
+                CanPreserveTacticalResources(weapon) && HasClearFireLane(targetState.Unit, weapon);
+        }
+
+        /// <summary>
+        /// 攻撃の前に移動用の行動力を確保し、罠戦術では設置と帰路の予算も残します。
+        /// </summary>
+        private bool CanPreserveTacticalResources(AiWeaponProfile attack, AiWeaponProfile secondary = null)
+        {
+            bool needsPlacement = _tacticalDirective != null && _tacticalDirective.HasTrapPlacement;
+            bool needsReturn = _tacticalDirective != null && _tacticalDirective.HasTrapReturn && !IsFollowingReserveRoute &&
+                _self.GetMicroUnitBehavior() != null &&
+                _self.GetMicroUnitBehavior().GetCurrentCoordinate() != _tacticalDirective.TrapReturnCoordinate;
+            UnitStatus status = _self.GetUnitStatus();
+            int attackCost = attack.RequiredActionPointCost + (secondary?.RequiredActionPointCost ?? 0);
+            int reservedSniperShots = _plannedSniperPositions.Count - _nextSniperPositionIndex;
+            if (_isHoldingPlannedSniperPosition && (attack.Data is SniperPranamData || secondary?.Data is SniperPranamData))
+            {
+                reservedSniperShots--;
+            }
+
+            attackCost += Mathf.Max(0, reservedSniperShots) * _plannedSniperActionPointCost;
+            int tacticalMoves = Mathf.Max(0, status.MigrationPath.Count - _reserveRouteSteps);
+            if (!needsPlacement && !needsReturn)
+            {
+                int remainingMoves = Mathf.Max(0, tacticalMoves - (status.IsMovable ? 1 : 0));
+                int reserveSteps = remainingMoves;
+                if ((attack.Data is SniperPranamData || secondary?.Data is SniperPranamData) &&
+                    UnitManager.Instance?.IsAIMoveEnabled(_self.PlayerId) == true)
+                {
+                    reserveSteps = Mathf.Max(reserveSteps, AiMacroPlanner.k_ReservedRepositionSteps);
+                }
+
+                int moveReserve = reserveSteps * status.MoveProactivenessCost;
+                int maxReserve = Mathf.Max(0, status.ActionPoint - attackCost);
+                return status.CanAffordProactiveness(attackCost + Mathf.Min(moveReserve, maxReserve));
+            }
+
+            List<AiWeaponProfile> weapons = _tacticalDirective.TrapIsMain ? _mainWeapons : _subWeapons;
+            AiWeaponProfile trap = weapons?.Find(candidate => candidate.Slot == _tacticalDirective.TrapSlot);
+            TrapperPranamData data = trap?.Data as TrapperPranamData;
+            int reservedCost = (needsPlacement && data != null ? data.ActionPointCost : 0) +
+                tacticalMoves * status.MoveProactivenessCost;
+            float reservedPrana = needsPlacement && data != null ? data.PranaCost : 0.0f;
+            return status.CanAffordProactiveness(reservedCost + attackCost) &&
+                status.CurrentHealth - attack.PranaCost - (secondary?.PranaCost ?? 0.0f) - reservedPrana >=
+                    status.MaxHealth * 0.15f;
         }
 
         private void ApplyMainFire(ref UnitInputState state, bool canFire)
@@ -1238,6 +2142,8 @@ namespace PranaTactics.AI.Solo
                     _tacticalDirective.Target.PlayerId == enemy.PlayerId,
                     isCurrentValid &&
                     currentState.PlayerId == enemy.PlayerId);
+                utility += AiTrapTacticalPolicy.EvaluateFollowUp(enemy.IsGravityRestrained, enemy.IsStealthSuppressed);
+                utility += EvaluateAreaTarget(enemy, snapshot, mapDistance);
 
                 if ((utility > bestAttackableUtility ||
                     (utility == bestAttackableUtility &&
@@ -1289,6 +2195,48 @@ namespace PranaTactics.AI.Solo
             }
 
             return range;
+        }
+
+        /// <summary>
+        /// 射程内の範囲攻撃を持つ場合、観測敵が密集している標的を優先します。
+        /// </summary>
+        private float EvaluateAreaTarget(AiPublicUnitState target, AiWorldSnapshot snapshot, float distance)
+        {
+            var context = new AiWeaponSelectionContext(target.ContactState, false, target.IsMoving, target.ObservedSpeed)
+            {
+                ObservedEnemies = snapshot.Enemies,
+                TargetPlayerId = target.PlayerId
+            };
+            float utility = 0.0f;
+            bool? directlyVisible = null;
+            foreach (List<AiWeaponProfile> weapons in new[] { _mainWeapons, _subWeapons })
+            {
+                if (weapons == null)
+                {
+                    continue;
+                }
+                foreach (AiWeaponProfile weapon in weapons)
+                {
+                    if (weapon.IsUsable && weapon.UseMode == AiWeaponUseMode.Attack && weapon.AreaRadius > 0.0f &&
+                        distance >= weapon.MinimumRange && distance <= weapon.MaximumRange &&
+                        _self.GetUnitStatus().CurrentHealth > weapon.PranaCost &&
+                        _self.GetUnitStatus().CanAffordProactiveness(weapon.RequiredActionPointCost))
+                    {
+                        if (weapon.VisibilityRequirement == AiVisibilityRequirement.DirectVisible)
+                        {
+                            directlyVisible ??= AiVisibilityEvaluator.CanDirectlySee(_self, target.Unit);
+                            if (!directlyVisible.Value)
+                            {
+                                continue;
+                            }
+                        }
+
+                        utility = Mathf.Max(utility, AiAreaAttackPolicy.Evaluate(weapon, context));
+                    }
+                }
+            }
+
+            return utility;
         }
 
         /// <summary>
@@ -1373,10 +2321,39 @@ namespace PranaTactics.AI.Solo
                     continue;
                 }
 
-                return true;
+                if (HasClearFireLane(targetState.Unit, weapon))
+                {
+                    return true;
+                }
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// 兵装選択と入力生成の間は短時間だけ射線予測を共有し、実際の発射は発射側で再検査します。
+        /// </summary>
+        private bool HasClearFireLane(UnitBehavior target, AiWeaponProfile weapon)
+        {
+            if (target == null)
+            {
+                return false;
+            }
+
+            if (Time.time >= _nextFireLaneRefresh)
+            {
+                _fireLaneCache.Clear();
+                _nextFireLaneRefresh = Time.time + k_FireLaneRefreshInterval;
+            }
+
+            var key = (target.PlayerId, weapon);
+            if (!_fireLaneCache.TryGetValue(key, out bool clear))
+            {
+                clear = AiVisibilityEvaluator.HasClearFireLane(_self, target, weapon);
+                _fireLaneCache.Add(key, clear);
+            }
+
+            return clear;
         }
 
         private float GetTargetMapDistance()

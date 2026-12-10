@@ -4,6 +4,7 @@ using UnityEngine.SceneManagement;
 
 using PranaTactics.Combat;
 using PranaTactics.Match.Phases;
+using PranaTactics.Pranam;
 using PranaTactics.Unit;
 
 namespace PranaTactics.Audio
@@ -43,6 +44,11 @@ namespace PranaTactics.Audio
         /// プールの消費数に影響されない確認音の専用音源です。
         /// </summary>
         private AudioSource _combatFeedbackSource;
+
+        /// <summary>
+        /// 専用音源で再生している確定結果の種類です。
+        /// </summary>
+        private CombatFeedbackKind _playingFeedbackKind;
 
         /// <summary>
         /// 置き換える確認音を短くフェードする専用音源です。
@@ -95,6 +101,23 @@ namespace PranaTactics.Audio
         private int _feedbackControlledId = -1;
 
         /// <summary>
+        /// コードから生成した音声サービスへ共通の命中・撃破確認音設定を渡します。
+        /// </summary>
+        public void ConfigureCombatFeedback(CombatFeedbackProfile profile)
+        {
+            if (profile == null)
+            {
+                throw new System.ArgumentNullException(nameof(profile));
+            }
+
+            ResetCombatFeedback();
+            _combatFeedbackProfile = profile;
+            profile.GetCue(CombatFeedbackKind.UnitHit)?.Preload();
+            profile.GetCue(CombatFeedbackKind.DefenseHit)?.Preload();
+            profile.GetCue(CombatFeedbackKind.Elimination)?.Preload();
+        }
+
+        /// <summary>
         /// 専用音源を作成し、確定結果とシーン切り替えを購読します。
         /// </summary>
         private void InitializeCombatFeedback()
@@ -102,6 +125,7 @@ namespace PranaTactics.Audio
             _combatFeedbackSource = CreateFeedbackSource("CombatFeedback");
             _feedbackFadeSource = CreateFeedbackSource("CombatFeedbackFade");
             _protectedDamageSource = CreateFeedbackSource("DamageFeedback");
+            _operatorVoiceSource = CreateFeedbackSource("OperatorVoice");
             CombatFeedbackEvents.ResultConfirmed += OnCombatResultConfirmed;
             SceneManager.activeSceneChanged += OnFeedbackSceneChanged;
         }
@@ -126,6 +150,7 @@ namespace PranaTactics.Audio
         /// </summary>
         private void ShutdownCombatFeedback()
         {
+            StopOperatorVoice();
             CombatFeedbackEvents.ResultConfirmed -= OnCombatResultConfirmed;
             SceneManager.activeSceneChanged -= OnFeedbackSceneChanged;
             ResetCombatFeedback();
@@ -136,6 +161,7 @@ namespace PranaTactics.Audio
         /// </summary>
         private void OnDisable()
         {
+            StopOperatorVoice();
             ResetCombatFeedback();
             _protectedDamageSource?.Stop();
         }
@@ -145,6 +171,7 @@ namespace PranaTactics.Audio
         /// </summary>
         private void OnFeedbackSceneChanged(Scene previous, Scene current)
         {
+            StopOperatorVoice();
             ResetCombatFeedback();
             _protectedDamageSource?.Stop();
             _feedbackControlledId = -1;
@@ -158,7 +185,7 @@ namespace PranaTactics.Audio
             RefreshFeedbackContext();
             if (isActiveAndEnabled && CombatFeedbackVisibility.CanHear(result))
             {
-                _feedbackGate.Submit(result.Kind);
+                _feedbackGate.Submit(result);
             }
         }
 
@@ -169,11 +196,12 @@ namespace PranaTactics.Audio
         {
             RefreshFeedbackContext();
             double now = Time.unscaledTimeAsDouble;
-            if (_feedbackGate.TryTake(now, out CombatFeedbackKind kind) &&
-                TryPlayCombatFeedback(kind, now))
+            if (_feedbackGate.TryTake(now, out CombatFeedbackResult result) &&
+                TryPlayCombatFeedback(result, now))
             {
                 _feedbackGate.Commit(
-                    now, kind, _combatFeedbackProfile.HitInterval, _combatFeedbackProfile.EliminationInterval);
+                    now, result.Kind, _combatFeedbackProfile.HitInterval, _combatFeedbackProfile.EliminationInterval,
+                    _combatFeedbackSource.clip.length / Mathf.Max(0.01f, Mathf.Abs(_combatFeedbackSource.pitch)));
             }
 
             if (_masterVolume <= 0.0f || _seMasterVolume <= 0.0f ||
@@ -191,6 +219,10 @@ namespace PranaTactics.Audio
         /// <summary>
         /// 操作対象、死亡、フェイズの変更に伴う一時状態を解除します。
         /// </summary>
+        /// <remarks>
+        /// 同じ操作対象のフェイズ終了では、直前に確定した撃破音を再生待ちも含めて保持します。
+        /// シーン変更、無効化、操作対象変更では撃破音も解除します。
+        /// </remarks>
         private void RefreshFeedbackContext()
         {
             UnitManager manager = UnitManager.Instance;
@@ -203,7 +235,7 @@ namespace PranaTactics.Audio
 
             if (_feedbackControlledId != controlledId || !canContinue)
             {
-                ResetCombatFeedback();
+                ResetCombatFeedback(_feedbackControlledId == controlledId);
                 _feedbackControlledId = controlledId;
             }
         }
@@ -211,9 +243,12 @@ namespace PranaTactics.Audio
         /// <summary>
         /// 有効な音源と設定音量がある場合だけ確認音を開始します。
         /// </summary>
-        private bool TryPlayCombatFeedback(CombatFeedbackKind kind, double now)
+        private bool TryPlayCombatFeedback(CombatFeedbackResult result, double now)
         {
-            SoundCue cue = _combatFeedbackProfile != null ? _combatFeedbackProfile.GetCue(kind) : null;
+            CombatFeedbackKind kind = result.Kind;
+            SoundCue cue = _combatFeedbackProfile != null
+                ? _combatFeedbackProfile.GetCue(kind, ResolveFeedbackPranam(result))
+                : null;
             AudioClip clip = cue != null ? cue.GetRandomClip() : null;
             if (clip == null || cue.Volume <= 0.0f || _masterVolume <= 0.0f || _seMasterVolume <= 0.0f)
             {
@@ -221,7 +256,11 @@ namespace PranaTactics.Audio
             }
 
             _feedbackFadeSource.Stop();
-            if (_combatFeedbackSource.isPlaying)
+            if (kind == CombatFeedbackKind.Elimination)
+            {
+                _combatFeedbackSource.Stop();
+            }
+            else if (_combatFeedbackSource.isPlaying)
             {
                 AudioSource previous = _combatFeedbackSource;
                 _combatFeedbackSource = _feedbackFadeSource;
@@ -231,6 +270,7 @@ namespace PranaTactics.Audio
             }
 
             _feedbackBaseVolume = cue.Volume;
+            _playingFeedbackKind = kind;
             _combatFeedbackSource.clip = clip;
             _combatFeedbackSource.pitch = cue.GetRandomPitch();
             _combatFeedbackSource.volume = cue.Volume * _seMasterVolume * _masterVolume;
@@ -246,6 +286,29 @@ namespace PranaTactics.Audio
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// 命中結果に保持されたMain/Subとスロットから発射元の兵装を解決します。
+        /// </summary>
+        /// <remarks>
+        /// 発射後に選択兵装が変わるため、現在の選択スロットは参照しません。
+        /// 発動元が不明か、攻撃者が既に削除されている場合は既定の確認音を使用します。
+        /// </remarks>
+        private static PranamData ResolveFeedbackPranam(CombatFeedbackResult result)
+        {
+            UnitManager manager = UnitManager.Instance;
+            if (result.Kind != CombatFeedbackKind.UnitHit || manager == null ||
+                result.Side == CombatFeedbackSide.Unknown || result.SourcePranamSlot < 0 ||
+                !manager.TryGetUnit(result.AttackerId, out UnitBehavior attacker))
+            {
+                return null;
+            }
+
+            TacticalMapUnitBehavior mapUnit = attacker.GetTacticalMapUnitBehavior();
+            return mapUnit != null
+                ? mapUnit.GetEquippedPranamData(result.Side == CombatFeedbackSide.Main, result.SourcePranamSlot)
+                : null;
         }
 
         /// <summary>
@@ -274,11 +337,13 @@ namespace PranaTactics.Audio
         /// </summary>
         private void ApplyFeedbackVolumes(double now)
         {
+            RefreshOperatorVolumes();
             foreach (KeyValuePair<AudioSource, float> entry in _feedbackDuckSources)
             {
                 if (entry.Key != null)
                 {
-                    entry.Key.volume = entry.Value * _masterVolume * _seMasterVolume * _feedbackWorldGain;
+                    entry.Key.volume = entry.Value * _masterVolume * _seMasterVolume *
+                        _feedbackWorldGain * _operatorWorldGain;
                 }
             }
 
@@ -310,14 +375,20 @@ namespace PranaTactics.Audio
         /// <summary>
         /// 通知、再生間隔、減衰を解除して元の設定音量へ戻します。
         /// </summary>
-        private void ResetCombatFeedback()
+        /// <param name="preserveElimination">
+        /// 確定済みの撃破結果と再生中の撃破音を保持する場合はtrueです。
+        /// </param>
+        private void ResetCombatFeedback(bool preserveElimination = false)
         {
-            _feedbackGate.Reset();
+            _feedbackGate.Reset(preserveElimination);
             _worldDuck.Reset();
             _bgmDuck.Reset();
             _feedbackWorldGain = 1.0f;
             _feedbackBgmGain = 1.0f;
-            _combatFeedbackSource?.Stop();
+            if (!preserveElimination || _playingFeedbackKind != CombatFeedbackKind.Elimination)
+            {
+                _combatFeedbackSource?.Stop();
+            }
             _feedbackFadeSource?.Stop();
             _nextDamageTime = 0.0;
             ApplyFeedbackVolumes(Time.unscaledTimeAsDouble);
@@ -330,7 +401,8 @@ namespace PranaTactics.Audio
         {
             return soundEvent == PranamSoundEvent.Generate || soundEvent == PranamSoundEvent.Fire ||
                 soundEvent == PranamSoundEvent.Rapid_Fire || soundEvent == PranamSoundEvent.Scatter ||
-                soundEvent == PranamSoundEvent.Hit || soundEvent == PranamSoundEvent.Destroy;
+                soundEvent == PranamSoundEvent.Hit || soundEvent == PranamSoundEvent.Destroy ||
+                soundEvent == PranamSoundEvent.Explosion;
         }
     }
 }

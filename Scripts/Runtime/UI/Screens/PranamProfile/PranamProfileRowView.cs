@@ -10,7 +10,7 @@ namespace PranaTactics.UI.Screens.PranamProfile
     /// スクロール一覧の1行に兵装と選択状態を表示します。
     /// </summary>
     [DisallowMultipleComponent]
-    public sealed class PranamProfileRow : MonoBehaviour
+    public sealed class PranamProfileRowView : MonoBehaviour
     {
         [SerializeField]
         private PranamProfileClick _click;

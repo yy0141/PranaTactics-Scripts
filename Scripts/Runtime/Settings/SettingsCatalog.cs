@@ -38,6 +38,10 @@ namespace PranaTactics.Settings
             AddKey("controls.macroViewResetKey", s => s.Controls.MacroViewResetKey,
                 (s, v) => s.Controls.MacroViewResetKey = v);
             AddKey("controls.mapKey", s => s.Controls.MapKey, (s, v) => s.Controls.MapKey = v);
+            AddKey("controls.macroHeightDisplayKey", s => s.Controls.MacroHeightDisplayKey,
+                (s, v) => s.Controls.MacroHeightDisplayKey = v);
+            AddKey("controls.macroHudToggleKey", s => s.Controls.MacroHudToggleKey,
+                (s, v) => s.Controls.MacroHudToggleKey = v);
             AddKey("controls.walkKey", s => s.Controls.WalkKey, (s, v) => s.Controls.WalkKey = v);
             AddKey("controls.stopKey", s => s.Controls.StopKey, (s, v) => s.Controls.StopKey = v);
             AddNumber("general.minimapZoom", s => s.MinimapZoom, (s, v) => s.MinimapZoom = v, 0.25f, 2.5f);

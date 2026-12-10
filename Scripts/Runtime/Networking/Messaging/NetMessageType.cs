@@ -28,6 +28,14 @@ namespace PranaTactics.Networking
 
         GameFinished = 12,
 
-        BoardTrap = 13
+        BoardTrap = 13,
+
+        BoardDecoy = 14,
+
+        BoardRadar = 15,
+
+        BoardAcceleration = 16,
+
+        OperatorNotice = 17
     }
 }

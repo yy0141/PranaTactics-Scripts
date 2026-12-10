@@ -281,6 +281,8 @@ namespace PranaTactics.AI.Solo.Editor
                     return "セリエス（ゲラーデ）  (weapon_ai.series_gerade)";
                 case AiWeaponIds.SeriesCaptare:
                     return "セリエス（カプターレ）  (weapon_ai.series_captare)";
+                case AiWeaponIds.SeriesErupt:
+                    return "セリエス（イラプト）  (weapon_ai.series_erupt)";
                 case AiWeaponIds.SeriesArcus:
                     return "セリエス（アルクス）  (weapon_ai.series_arcus)";
                 case AiWeaponIds.OrbisGerade:

@@ -17,6 +17,11 @@ namespace PranaTactics.Pranam
         private const float k_SubShieldDistanceMultiplier = 1.5f;
 
         /// <summary>
+        /// シールドの厚みを考慮し、ユニットの表面から空ける距離の比率です。
+        /// </summary>
+        private const float k_BodyGapRatio = 0.25f;
+
+        /// <summary>
         /// 方向ベクトルを有効と判断する最小二乗距離です。
         /// </summary>
         private const float k_MinimumDirectionSqrMagnitude = 0.0001f;
@@ -27,7 +32,7 @@ namespace PranaTactics.Pranam
         private AttackPrediction _attackPrediction;
 
         /// <summary>
-        /// 所有ユニットからシールドを生成する基本距離です。
+        /// ダメージ判定用カプセルを持たないユニットの展開距離です。
         /// </summary>
         [Header("Shield Placement")]
         [Min(0.0f)]
@@ -52,7 +57,7 @@ namespace PranaTactics.Pranam
         /// </summary>
         public override void UsePranam()
         {
-            if (!CanDeployShield())
+            if (_attackPrediction == null || !CanDeployShield())
             {
                 return;
             }
@@ -60,46 +65,17 @@ namespace PranaTactics.Pranam
             AttackPrediction.ThreatCluster threatCluster =
                 _attackPrediction.MostDangerousCluster;
 
-            if (threatCluster == null)
+            if (threatCluster == null ||
+                !TryGetDeploymentPose(threatCluster.CenterPosition, Vector3.zero,
+                    out Vector3 generatePosition, out Quaternion generateRotation))
             {
                 return;
             }
-
-            Vector3 ownerPosition =
-                MicroUnitBehavior.transform.position;
-
-            Vector3 directionToThreat =
-                threatCluster.CenterPosition -
-                ownerPosition;
-
-            if (directionToThreat.sqrMagnitude <
-                k_MinimumDirectionSqrMagnitude)
-            {
-                return;
-            }
-
-            directionToThreat.Normalize();
-
-            float generateDistance =
-                IsMain
-                    ? _shieldDistance
-                    : _shieldDistance *
-                    k_SubShieldDistanceMultiplier;
-
-            Vector3 generatePosition =
-                ownerPosition +
-                directionToThreat *
-                generateDistance;
-
-            Quaternion generateRotation =
-                Quaternion.LookRotation(
-                    directionToThreat,
-                    Vector3.up);
 
             CreateShieldObject(
                 _playerId,
                 IsMain,
-                false,
+                isMountRoot: true,
                 generatePosition,
                 generateRotation);
 
@@ -138,16 +114,6 @@ namespace PranaTactics.Pranam
                 return;
             }
 
-            UnitManager unitManager =
-                UnitManager.Instance;
-
-            if (unitManager == null ||
-                !unitManager.CanExecuteUnitLogic(
-                    _playerId))
-            {
-                return;
-            }
-
             MatchPhaseManager phaseManager =
                 MatchPhaseManager.Instance;
 
@@ -158,12 +124,19 @@ namespace PranaTactics.Pranam
                 return;
             }
 
+            _time += Time.deltaTime;
+
+            UnitManager unitManager = UnitManager.Instance;
+            if (unitManager == null || !unitManager.CanExecuteUnitLogic(_playerId))
+            {
+                return;
+            }
+
             if (!TryResolveAttackPrediction())
             {
                 return;
             }
 
-            _time += Time.deltaTime;
             _consumptionTimer += Time.deltaTime;
 
             UsePranam();
@@ -179,8 +152,7 @@ namespace PranaTactics.Pranam
         /// </returns>
         private bool CanDeployShield()
         {
-            if (_attackPrediction == null ||
-                ShieldData == null ||
+            if (!_isInitialized || ShieldData == null ||
                 MicroUnitBehavior == null ||
                 _pranamBehavior == null)
             {
@@ -196,6 +168,89 @@ namespace PranaTactics.Pranam
             return _pranamBehavior.CanUsePranam(
                 ShieldData.ActionPointCost,
                 ShieldData.PranaCost);
+        }
+
+        /// <summary>
+        /// 罠の効果適用前に、コストとクールダウンを満たす局所シールドを展開します。
+        /// </summary>
+        /// <remarks>
+        /// 発動イベントは既に同期されているため、生成やコストをネットワークへ再要求しません。
+        /// 攻撃予測が持たない設置罠にも反応します。
+        /// </remarks>
+        internal void ApplyTrapDefense(Vector3 origin)
+        {
+            if (!CanDeployShield() ||
+                !TryGetDeploymentPose(origin, Vector3.down, out Vector3 position, out Quaternion rotation))
+            {
+                return;
+            }
+
+            var generation = new PranamContext
+            {
+                PlayerId = _playerId,
+                IsMain = IsMain,
+                PranamNumber = Number,
+                IsMountRoot = true,
+                GeneratePosition = position,
+                DefinitionId = ShieldData.name
+            };
+            if (!_pranamBehavior.TryApplyTrapShield(ShieldData.PrefabResourcePath,
+                    position, rotation, generation))
+            {
+                return;
+            }
+
+            _pranamBehavior.ConsumeCosts(_playerId, 0, ShieldData.PranaCost);
+            _pranamBehavior.SetRecoveryTime(IsMain, Number, ShieldData.RecoveryTime);
+            _time = 0.0f;
+        }
+
+        /// <summary>
+        /// 脅威の方向を向き、ユニットのダメージ判定より外側になる展開位置を求めます。
+        /// </summary>
+        /// <param name="threatPosition">
+        /// 弾や罠など、シールドを向ける先です。
+        /// </param>
+        /// <param name="coincidentDirection">
+        /// 脅威とユニットの中心が重なる場合の方向です。ゼロなら展開しません。
+        /// </param>
+        private bool TryGetDeploymentPose(Vector3 threatPosition, Vector3 coincidentDirection,
+            out Vector3 position, out Quaternion rotation)
+        {
+            bool hasBody = MicroUnitBehavior.TryGetShieldBody(
+                out Vector3 center, out float radius, out Vector3 halfAxis);
+            position = center;
+            rotation = Quaternion.identity;
+
+            Vector3 direction = threatPosition - center;
+            if (direction.sqrMagnitude < k_MinimumDirectionSqrMagnitude)
+            {
+                direction = coincidentDirection;
+                if (direction == Vector3.zero)
+                {
+                    return false;
+                }
+            }
+
+            direction.Normalize();
+            float distance = _shieldDistance;
+            if (hasBody)
+            {
+                float bodySurface = radius + Mathf.Abs(Vector3.Dot(halfAxis, direction));
+                float gap = (radius + halfAxis.magnitude) * k_BodyGapRatio;
+                distance = bodySurface + gap;
+            }
+
+            if (!IsMain)
+            {
+                distance *= k_SubShieldDistanceMultiplier;
+            }
+
+            position += direction * distance;
+            Vector3 up = Mathf.Abs(Vector3.Dot(direction, Vector3.up)) > 0.99f
+                ? Vector3.forward : Vector3.up;
+            rotation = Quaternion.LookRotation(direction, up);
+            return true;
         }
 
         /// <summary>

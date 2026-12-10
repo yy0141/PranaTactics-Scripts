@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
@@ -284,7 +284,7 @@ namespace PranaTactics.AI.Solo
         /// <summary>
         /// JSON編成ではチーム0を味方として、それ以外に敵専用難易度を適用します。
         /// </summary>
-        private AiDifficultyProfile GetDifficultyProfile(int teamId)
+        internal AiDifficultyProfile GetDifficultyProfile(int teamId)
         {
             return teamId > 0 && _enemyDifficultyProfile != null ? _enemyDifficultyProfile : _difficultyProfile;
         }
@@ -747,12 +747,28 @@ namespace PranaTactics.AI.Solo
                     }
                     else
                     {
-                        AiPlayerSupportPlanner.ApplyDirective(
-                            assignedDirective, snapshot, board,
-                            UnitManager.Instance != null ? UnitManager.Instance.ControlledUnitId : -1);
+                        UnitManager unitManager = UnitManager.Instance;
+                        if (unitManager != null && !unitManager.IsAiSpectatorMode)
+                        {
+                            AiPlayerSupportPlanner.ApplyDirective(
+                                assignedDirective, snapshot, board, unitManager.ControlledUnitId);
+                        }
                     }
                     CompleteSearchDirective(teamAgent, assignedDirective, snapshot, board, searchDestinations);
-                    teamAgent.ApplyTacticalDirective(assignedDirective);
+                }
+
+                var trapPlanner = new AiTrapTacticsPlanner();
+                List<SoloAiAgent> trapAgents = teamAgents.FindAll(agent => agent?.Unit != null &&
+                    !_completedMacroAgents.Contains(agent.Unit.PlayerId));
+                var trapContext = new AiTeamTacticContext(teamId, trapAgents, snapshot, board);
+                trapPlanner.Apply(trapContext, tacticPlan,
+                    teamId == ResolveLocalPlayerTeamId() && AiMacroTargetOrder.FindTarget(snapshot.Enemies, _orderedTargetPlayerId) != null);
+                foreach (SoloAiAgent teamAgent in teamAgents)
+                {
+                    if (teamAgent?.Unit != null && !_completedMacroAgents.Contains(teamAgent.Unit.PlayerId))
+                    {
+                        teamAgent.ApplyTacticalDirective(tacticPlan.GetDirective(teamAgent.Unit.PlayerId));
+                    }
                 }
 
                 Debug.Log(
@@ -784,7 +800,8 @@ namespace PranaTactics.AI.Solo
                     reservedPath.Add(completedAgent.Unit.GetMicroUnitBehavior().GetCurrentCoordinate());
                     reservedPath.AddRange(completedAgent.Unit.GetUnitStatus().MigrationPath);
                     reservations.Reserve(completedAgent.Unit.PlayerId, reservedPath);
-                    UpdatePlannedAllyCoordinate(snapshot, completedAgent.Unit.PlayerId, reservedPath);
+                    UpdatePlannedAllyCoordinate(snapshot, completedAgent.Unit.PlayerId, reservedPath,
+                        completedAgent.ReserveRouteSteps);
                 }
 
                 teamAgents.Sort(
@@ -818,15 +835,6 @@ namespace PranaTactics.AI.Solo
                     int playerId = agent.Unit.PlayerId;
                     AiUnitTacticDirective directive = tacticPlan.GetDirective(playerId);
 
-                    if (directive == null ||
-                        (directive.Target == null && !directive.HasTargetCoordinate &&
-                        !directive.HasReferenceCoordinate))
-                    {
-                        ApplyMigrationPath(agent.Unit, null);
-                        _completedMacroAgents.Add(playerId);
-                        continue;
-                    }
-
                     UnitManager unitManager = UnitManager.Instance;
 
                     if (unitManager == null || !unitManager.IsAIMoveEnabled(playerId))
@@ -849,7 +857,7 @@ namespace PranaTactics.AI.Solo
 
                     yield return planner.PlanIncremental(
                         agent.Unit,
-                        directive.Target,
+                        directive?.Target,
                         snapshot.Enemies,
                         snapshot.Allies,
                         reservations,
@@ -871,10 +879,26 @@ namespace PranaTactics.AI.Solo
                         continue;
                     }
 
+                    if (directive?.HasTrapPlacement == true)
+                    {
+                        if (!plan.Path.Contains(directive.TrapCoordinate))
+                        {
+                            directive.HasTrapPlacement = false;
+                            directive.HasTrapReturn = false;
+                        }
+
+                        AiTrapTacticsPlanner.AppendReturnPath(plan, directive, reservations, board, agent.Unit);
+                        var danger = new AiDangerEvaluator(board, snapshot.Enemies, agent.Unit, GetDifficultyProfile(teamId));
+                        planner.AppendReserveRoute(plan, agent.Unit, reservations, danger,
+                            directive.HasTrapPlacement ? directive.TrapPlacementActionPointCost : 0);
+                    }
+
+                    agent.ApplyTacticalDirective(directive);
+                    agent.SetPlannedMovement(plan);
                     ApplyMigrationPath(agent.Unit, plan.Path);
                     _completedMacroAgents.Add(playerId);
                     reservations.Reserve(playerId, plan.Path);
-                    UpdatePlannedAllyCoordinate(snapshot, playerId, plan.Path);
+                    UpdatePlannedAllyCoordinate(snapshot, playerId, plan.Path, plan.ReserveRouteSteps);
                     StartAllyMacroPathPlayback(
                         agent.Unit,
                         new List<Vector2Int>(plan.Path),
@@ -901,6 +925,7 @@ namespace PranaTactics.AI.Solo
                         Mathf.Max(
                         0,
                         plan.Path.Count - 1) +
+                        ", sniperPositions=" + plan.SniperPositions.Count +
                         ", utility=" +
                         plan.Utility.ToString(
                         "0.00") +
@@ -947,17 +972,7 @@ namespace PranaTactics.AI.Solo
                 return;
             }
 
-            object unitData = GameDataRepository.Instance != null ? GameDataRepository.Instance.GetUnitData() : null;
-            int maximumClimbHeight = Mathf.Max(
-                0,
-                AiReflection.ReadInt(
-                unitData,
-                2,
-                "CAN_MOVE_STEP",
-                "CanMoveStep",
-                "MaximumClimbHeight",
-                "_canMoveStep",
-                "_maximumClimbHeight"));
+            int maximumClimbHeight = agent.Unit.MaximumClimbStep;
 
             if (_searchPlanner.TrySelectDestination(
                 agent.Unit.PlayerId,
@@ -1107,7 +1122,7 @@ namespace PranaTactics.AI.Solo
                 return false;
             }
 
-            if (unit.PlayerId == localPlayerId)
+            if (unit.PlayerId == localPlayerId && !unitManager.IsAiSpectatorMode)
             {
                 return false;
             }
@@ -1184,20 +1199,21 @@ namespace PranaTactics.AI.Solo
         }
 
         /// <summary>
-        /// 先に計画した味方の到達予定地点をSnapshotへ反映し、
+        /// 先に計画した味方の作戦上の到達地点をSnapshotへ反映し、
         /// 後続ユニットが可変人数でも相互カバー位置を評価できるようにします。
         /// </summary>
         private static void UpdatePlannedAllyCoordinate(
             AiWorldSnapshot snapshot,
             int playerId,
-            IReadOnlyList<Vector2Int> path)
+            IReadOnlyList<Vector2Int> path,
+            int reserveRouteSteps)
         {
             if (snapshot == null || path == null || path.Count == 0)
             {
                 return;
             }
 
-            Vector2Int destination = path[path.Count - 1];
+            Vector2Int destination = path[Mathf.Max(0, path.Count - 1 - reserveRouteSteps)];
 
             foreach (AiPublicUnitState ally in snapshot.Allies)
             {

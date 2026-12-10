@@ -2,9 +2,6 @@ using UnityEngine;
 using UnityEngine.UI;
 
 using PranaTactics.Combat;
-using PranaTactics.Match.Phases;
-using PranaTactics.Pranam;
-using PranaTactics.Unit;
 
 namespace PranaTactics.UI.Gameplay
 {
@@ -26,20 +23,7 @@ namespace PranaTactics.UI.Gameplay
         [SerializeField]
         private MicroReticleProfile _profile;
 
-        /// <summary>
-        /// 現在表示する操作対象です。
-        /// </summary>
-        private UnitBehavior _unit;
-
-        /// <summary>
-        /// 操作対象のスコープ表示です。
-        /// </summary>
-        private SniperScopeController _scope;
-
-        /// <summary>
-        /// 命中色の表示期限です。
-        /// </summary>
-        private float _hitUntil;
+        private MicroReticlePresenter _presenter;
 
         /// <summary>
         /// 発動元別の結果マーカーです。
@@ -52,8 +36,8 @@ namespace PranaTactics.UI.Gameplay
         private void OnEnable()
         {
             CreateFeedbackMarkers();
-            CombatFeedbackEvents.ResultConfirmed += OnCombatResultConfirmed;
-            _hitUntil = 0f;
+            _presenter ??= new MicroReticlePresenter(() => _profile, () => Time.unscaledTime, ShowFeedback, ResetFeedbackMarkers);
+            _presenter.Connect();
 
             if (_image != null)
             {
@@ -66,10 +50,7 @@ namespace PranaTactics.UI.Gameplay
         /// </summary>
         private void OnDisable()
         {
-            CombatFeedbackEvents.ResultConfirmed -= OnCombatResultConfirmed;
-            ResetFeedbackMarkers();
-            _unit = null;
-            _scope = null;
+            _presenter?.Dispose();
 
             if (_image != null)
             {
@@ -95,33 +76,15 @@ namespace PranaTactics.UI.Gameplay
                 return;
             }
 
-            UnitManager manager = UnitManager.Instance;
-            UnitBehavior localUnit = null;
-
-            if (manager != null)
-            {
-                manager.TryGetUnit(manager.ControlledUnitId, out localUnit);
-            }
-
-            if (_unit != localUnit)
-            {
-                RefreshControlledUnit(localUnit);
-            }
-
-            MicroUnitBehavior micro = _unit != null ? _unit.GetMicroUnitBehavior() : null;
-            Camera camera = micro != null ? micro.UnitCamera : null;
-            bool isAiming = _scope != null && _scope.IsAiming;
-            bool isVisible = camera != null && (camera.isActiveAndEnabled || isAiming) &&
-                MatchPhaseManager.Instance != null && MatchPhaseManager.Instance.CurrentPhase == MatchPhase.Micro &&
-                _unit.GetTacticalMapUnitBehavior() != null && !_unit.GetTacticalMapUnitBehavior().IsMapMode &&
-                _unit.GetUnitStatus() != null && _unit.GetUnitStatus().CurrentHealth > 0f;
-
+            MicroReticlePresentation state = _presenter.Present();
+            bool isVisible = state.IsVisible;
+            bool isAiming = state.IsAiming;
             _image.enabled = isVisible && !isAiming;
             _image.raycastTarget = false;
             _image.sprite = _profile.Sprite;
             _image.preserveAspect = true;
             _image.rectTransform.sizeDelta = _profile.Size;
-            _image.color = Time.unscaledTime < _hitUntil ? _profile.HitColor : _profile.NormalColor;
+            _image.color = state.IsHit ? _profile.HitColor : _profile.NormalColor;
 
             for (int index = 0; index < _markers.Length; index++)
             {
@@ -134,34 +97,13 @@ namespace PranaTactics.UI.Gameplay
                 }
             }
 
-            if (!isVisible)
-            {
-                ResetFeedbackMarkers();
-                _hitUntil = 0.0f;
-            }
         }
 
         /// <summary>
-        /// 公開可能な確定結果を、対応する発動元の照準へ表示します。
+        /// Presenterが許可した攻撃結果を対応する発動元のマーカーへ描画します。
         /// </summary>
-        private void OnCombatResultConfirmed(CombatFeedbackResult result)
+        private void ShowFeedback(CombatFeedbackResult result)
         {
-            if (_profile == null || !CombatFeedbackVisibility.CanPresent(result))
-            {
-                return;
-            }
-
-            UnitManager.Instance.TryGetUnit(result.AttackerId, out UnitBehavior attacker);
-            if (_unit != attacker)
-            {
-                RefreshControlledUnit(attacker);
-            }
-
-            if (result.Kind == CombatFeedbackKind.UnitHit || result.Kind == CombatFeedbackKind.Elimination)
-            {
-                _hitUntil = Time.unscaledTime + _profile.HitDuration;
-            }
-
             int index = (int)result.Side;
             if (index >= 0 && index < _markers.Length && _markers[index] != null)
             {
@@ -200,18 +142,6 @@ namespace PranaTactics.UI.Gameplay
                 marker.ResetResult();
                 _markers[index] = marker;
             }
-        }
-
-        /// <summary>
-        /// 操作対象とスコープ参照を更新して古い結果を消去します。
-        /// </summary>
-        private void RefreshControlledUnit(UnitBehavior unit)
-        {
-            _unit = unit;
-            MicroUnitBehavior micro = unit != null ? unit.GetMicroUnitBehavior() : null;
-            _scope = micro != null ? micro.GetComponentInChildren<SniperScopeController>(true) : null;
-            _hitUntil = 0.0f;
-            ResetFeedbackMarkers();
         }
 
         /// <summary>

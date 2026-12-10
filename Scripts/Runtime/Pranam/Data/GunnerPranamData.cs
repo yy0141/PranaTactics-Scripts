@@ -1,5 +1,4 @@
 using UnityEngine;
-using UnityEngine.Serialization;
 
 namespace PranaTactics.Pranam
 {
@@ -11,8 +10,17 @@ namespace PranaTactics.Pranam
     fileName = "GunnerPranamData",
     menuName = "Prana Tactics/Pranam/Gunner Pranam Data",
     order = 3)]
-    public sealed class GunnerPranamData : PranamData, IHitSlowdownPranamData
+    public sealed class GunnerPranamData : AttackPranamData, IHitSlowdownPranamData
     {
+        /// <summary>
+        /// 着弾時の爆風と炎・煙の演出設定です。
+        /// </summary>
+        [Header("Impact Explosion")]
+        [SerializeField]
+        private ShooterExplosionSettings _explosion = new();
+
+        public ShooterExplosionSettings Explosion => _explosion;
+
         /// <summary>
         /// ユニットへの命中時に適用する移動速度の減速率です。
         /// </summary>
@@ -41,9 +49,10 @@ namespace PranaTactics.Pranam
         private float _angle;
 
         /// <summary>
-        /// 攻撃可能距離または攻撃範囲の直径です。
+        /// 原点からの攻撃可能距離を表すマス数です。
         /// </summary>
         [Min(0.0f)]
+        [Tooltip("射程をマス数で指定します。小数も使用できます。実距離はボードの配置間隔から計算します。")]
         [SerializeField]
         private float _diameter;
 

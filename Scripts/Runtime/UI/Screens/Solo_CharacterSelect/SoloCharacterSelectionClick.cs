@@ -28,6 +28,8 @@ namespace PranaTactics.UI.Screens
         [SerializeField]
         private int _index;
 
+        public bool IsListNavigation => _action == 2 || _action == 3;
+
         /// <summary>
         /// キャラクター選択が確定する前だけ操作を許可します。
         /// </summary>

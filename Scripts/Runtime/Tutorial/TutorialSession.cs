@@ -4,6 +4,7 @@ using System.Text;
 using UnityEngine;
 
 using PranaTactics.AI.Solo;
+using PranaTactics.Board;
 using PranaTactics.Controls;
 using PranaTactics.Match.Phases;
 using PranaTactics.Settings;
@@ -72,9 +73,9 @@ namespace PranaTactics.Tutorial
 
         public int SubWeaponSlot => _player.GetMicroUnitBehavior().SubPranamSlotIndex;
 
-        private const int k_PlanningActionPoints = 10;
+        private const int k_PlanningActionPoints = 12;
 
-        private const int k_CombatActionPoints = 20;
+        private const int k_CombatActionPoints = 24;
 
         private ITutorialInput _input;
 
@@ -117,6 +118,11 @@ namespace PranaTactics.Tutorial
         private int _pageCameraZoomInInputs;
         private int _pageCameraPanInputs;
         private int _pageCameraResetInputs;
+
+        /// <summary>
+        /// 現在の説明ページを開始した時点で受理済みの高さ表示切り替え回数です。
+        /// </summary>
+        private int _pageHeightDisplayInputs;
         private int _pageMacroHudChanges;
         private int _pageTargetConfirmations;
         private GameplayUiView _gameplayView;
@@ -633,6 +639,7 @@ namespace PranaTactics.Tutorial
             _pageCameraZoomInInputs = cameraZoom != null ? cameraZoom.ZoomInInputCount : 0;
             _pageCameraPanInputs = cameraZoom != null ? cameraZoom.PanInputCount : 0;
             _pageCameraResetInputs = cameraZoom != null ? cameraZoom.ViewResetInputCount : 0;
+            _pageHeightDisplayInputs = cameraZoom != null ? cameraZoom.HeightDisplayInputCount : 0;
             _gameplayView = FindObjectOfType<GameplayUiView>();
             _planningView = FindObjectOfType<MacroPlanningUiView>();
             _pageMacroHudChanges = _gameplayView != null ? _gameplayView.MacroHudChangeCount : 0;
@@ -722,6 +729,7 @@ namespace PranaTactics.Tutorial
             {
                 CameraPanInputs = _pageCameraPanInputs,
                 CameraResetInputs = _pageCameraResetInputs,
+                HeightDisplayInputs = _pageHeightDisplayInputs,
                 MacroHudChanges = _pageMacroHudChanges,
                 TargetConfirmations = _pageTargetConfirmations,
                 CameraZoomOutInputs = _pageCameraZoomOutInputs,
@@ -738,6 +746,8 @@ namespace PranaTactics.Tutorial
             {
                 CameraPanInputs = cameraZoom != null ? cameraZoom.PanInputCount : 0,
                 CameraResetInputs = cameraZoom != null ? cameraZoom.ViewResetInputCount : 0,
+                HeightDisplayInputs = cameraZoom != null ? cameraZoom.HeightDisplayInputCount : 0,
+                HeightsVisible = BoardManager.Instance != null && BoardManager.Instance.AreMacroHeightsVisible,
                 MacroHudChanges = _gameplayView != null ? _gameplayView.MacroHudChangeCount : 0,
                 MacroHudHidden = _gameplayView != null && _gameplayView.IsMacroHudHidden,
                 HasTargetCandidate = _planningView != null && _planningView.IsConfirmationOpen &&
@@ -908,7 +918,9 @@ namespace PranaTactics.Tutorial
                 .Replace("{walkKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.WalkKey))
                 .Replace("{stopKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.StopKey))
                 .Replace("{mapKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.MapKey))
-                .Replace("{macroViewResetKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.MacroViewResetKey));
+                .Replace("{macroViewResetKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.MacroViewResetKey))
+                .Replace("{macroHudToggleKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.MacroHudToggleKey))
+                .Replace("{macroHeightDisplayKey}", PranaTactics.Settings.KeyboardBinding.Display(controls.MacroHeightDisplayKey));
             bool canPlan = step == TutorialStep.Move || step == TutorialStep.Aim ||
                 step == TutorialStep.Exercise;
 

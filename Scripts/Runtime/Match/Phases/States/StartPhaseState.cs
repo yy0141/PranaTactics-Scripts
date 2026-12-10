@@ -7,17 +7,20 @@ using UnityEngine;
 
 using PranaTactics.Board;
 using PranaTactics.Board.Networking;
+#if !EOS_DISABLE
 using PranaTactics.Board.Networking.EOS;
+#endif
 using PranaTactics.Board.Networking.Local;
 using PranaTactics.Board.Networking.Photon;
 using PranaTactics.Controls;
 using PranaTactics.GameFlow;
 using PranaTactics.Networking;
-using PranaTactics.Networking.EOS;
 using PranaTactics.UI.Gameplay;
 using PranaTactics.Unit;
 using PranaTactics.Unit.Networking;
+#if !EOS_DISABLE
 using PranaTactics.Unit.Networking.EOS;
+#endif
 using PranaTactics.Unit.Networking.Photon;
 
 namespace PranaTactics.Match.Phases
@@ -710,6 +713,7 @@ namespace PranaTactics.Match.Phases
         private IBoardNetwork CreateBoardNetwork(
             BoardManager boardManager)
         {
+#if !EOS_DISABLE
             if (IsEosOnline())
             {
                 Debug.Log(
@@ -719,6 +723,7 @@ namespace PranaTactics.Match.Phases
                 return GetOrAddComponent<EosBoardNetwork>(
                     boardManager.gameObject);
             }
+#endif
 
             IOnlineService onlineService =
                 GetOnlineService();
@@ -897,6 +902,7 @@ namespace PranaTactics.Match.Phases
         /// </returns>
         private IPlayerService CreatePlayerService()
         {
+#if !EOS_DISABLE
             if (IsEosOnline())
             {
                 Debug.Log(
@@ -905,6 +911,7 @@ namespace PranaTactics.Match.Phases
 
                 return new EosPlayerService();
             }
+#endif
 
             Debug.Log(
                 $"{nameof(StartPhaseState)}: " +
@@ -922,6 +929,7 @@ namespace PranaTactics.Match.Phases
         /// </returns>
         private IUnitFactory CreateUnitFactory()
         {
+#if !EOS_DISABLE
             if (IsEosOnline())
             {
                 Debug.Log(
@@ -930,6 +938,7 @@ namespace PranaTactics.Match.Phases
 
                 return new EosUnitFactory();
             }
+#endif
 
             Debug.Log(
                 $"{nameof(StartPhaseState)}: " +

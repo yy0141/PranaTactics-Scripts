@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using UnityEngine;
 
+using PranaTactics.Board;
 using PranaTactics.Combat;
 using PranaTactics.Pranam;
 using PranaTactics.Unit;
@@ -30,7 +32,7 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            Context.Attack = data.AttackPower;
+            Context.Attack = data.AttackPower * PlacementAttackMultiplier;
             Context.Explosion = data.Explosion.CreateSnapshot();
             Context.ConfigureHitSlowdown(data);
         }
@@ -42,8 +44,28 @@ namespace PranaTactics.Prana
         {
             if (Context.Explosion != null && Context.Explosion.Enabled)
             {
-                ShooterExplosionVfx.Play(Context.GeneratePosition, Context.Explosion);
+                ShooterExplosionVfx.Play(ResolveExplosionSurface(), Context.Explosion, OwnerPranaWorldRoot, grounded: true);
             }
+        }
+
+        /// <summary>
+        /// 設置マスの接地高を基準に、近傍の地形表面へ爆発演出を合わせます。
+        /// </summary>
+        private Vector3 ResolveExplosionSurface()
+        {
+            Vector3 surface = Context.GeneratePosition;
+            BoardManager board = BoardManager.Instance;
+            if (board != null && board.TryGetMicroPhaseSurfacePosition(PlacementCoordinate, out Vector3 cellSurface))
+            {
+                surface = cellSurface;
+            }
+
+            if (Physics.Raycast(surface + Vector3.up, Vector3.down, out RaycastHit hit,
+                2.0f, LayerMask.GetMask("Wall"), QueryTriggerInteraction.Ignore))
+            {
+                surface = hit.point;
+            }
+            return surface + Vector3.up * 0.06f;
         }
 
         /// <summary>
@@ -57,8 +79,19 @@ namespace PranaTactics.Prana
             }
 
             var resolver = new ShooterExplosionResolver(
-                Context, ApplyExplosionHit, IsOwnerOrAlly, k_ShieldFaceDotThreshold);
+                Context, ApplyExplosionHit, IsOwnerOrAlly, k_ShieldFaceDotThreshold,
+                PrepareTargetShields);
             resolver.Explode(Context.GeneratePosition, Vector3.up, null, null);
+        }
+
+        /// <summary>
+        /// 爆風対象の自動防御を準備し、位置や向きに関係なく吸収する所有シールドを取得します。
+        /// </summary>
+        private IReadOnlyList<ShieldPranaBase> PrepareTargetShields(int playerId)
+        {
+            UnitManager units = UnitManager.Instance;
+            UnitBehavior unit = units != null && units.TryGetUnit(playerId, out UnitBehavior found) ? found : null;
+            return TrapShieldDefense.Prepare(unit, Context.GeneratePosition);
         }
 
         /// <summary>
@@ -86,7 +119,7 @@ namespace PranaTactics.Prana
 
             float previousHealth = unit.GetUnitStatus().CurrentHealth;
             unit.ApplyCombatDamage(OwnerPlayerId, damage,
-                IsMain ? CombatFeedbackSide.Main : CombatFeedbackSide.Sub, SourcePranamNumber);
+                IsMain ? CombatFeedbackSide.Main : CombatFeedbackSide.Sub, SourcePranamNumber, SourceControl);
             if (unit.GetUnitStatus().CurrentHealth < previousHealth)
             {
                 unit.ApplyHitSlowdown(Context.HitSlowdownRatio, Context.HitSlowdownDurationSeconds);

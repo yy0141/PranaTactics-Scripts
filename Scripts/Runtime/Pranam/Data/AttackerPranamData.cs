@@ -11,7 +11,7 @@ namespace PranaTactics.Pranam
     fileName = "AttackerPranamData",
     menuName = "Prana Tactics/Pranam/Attacker Pranam Data",
     order = 1)]
-    public sealed class AttackerPranamData : PranamData, IHitSlowdownPranamData
+    public sealed class AttackerPranamData : AttackPranamData, IHitSlowdownPranamData
     {
         /// <summary>
         /// ユニットへの命中時に適用する移動速度の減速率です。
@@ -41,9 +41,10 @@ namespace PranaTactics.Pranam
         private float _angle;
 
         /// <summary>
-        /// 攻撃判定の直径または攻撃可能距離です。
+        /// 原点からの攻撃可能距離を表すマス数です。
         /// </summary>
         [Min(0.0f)]
+        [Tooltip("射程をマス数で指定します。小数も使用できます。実距離はボードの配置間隔から計算します。")]
         [SerializeField]
         private float _diameter;
 
@@ -76,6 +77,16 @@ namespace PranaTactics.Pranam
         [Min(0.0f)]
         [SerializeField]
         private float _recoveryTime;
+
+        /// <summary>
+        /// 踏み込み後に斬撃を振り抜く時間です。
+        /// </summary>
+        [Min(0.1f)]
+        [SerializeField]
+        private float _swingDuration = 0.45f;
+
+        public float SwingDuration => float.IsNaN(_swingDuration) || float.IsInfinity(_swingDuration)
+            ? 0.45f : Mathf.Max(0.1f, _swingDuration);
 
         public float Angle
         {

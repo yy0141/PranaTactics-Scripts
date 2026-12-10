@@ -78,6 +78,19 @@ namespace PranaTactics.UI
         /// </summary>
         private void Awake()
         {
+            Initialize();
+        }
+
+        /// <summary>
+        /// 配置済みの基盤を画面側から安全に準備できるよう、初期化を一度だけ実行します。
+        /// </summary>
+        public void Initialize()
+        {
+            if (Instance == this)
+            {
+                return;
+            }
+
             if (Instance != null &&
                 Instance != this)
             {
@@ -127,7 +140,7 @@ namespace PranaTactics.UI
         private void HandleUIInput()
         {
             List<GameObject> raycastResults =
-                InputRaycastUtility.GetUIRaycastResults();
+                UiSceneNavigation.IsChanging ? s_emptyRaycastResults : InputRaycastUtility.GetUIRaycastResults();
 
             if (raycastResults == null)
             {

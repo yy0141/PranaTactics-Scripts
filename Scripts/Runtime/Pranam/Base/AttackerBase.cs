@@ -1,9 +1,11 @@
 using UnityEngine;
 
 using PranaTactics.Audio;
+using PranaTactics.Board;
 using PranaTactics.Match.Phases;
 using PranaTactics.Pranam.Networking;
 using PranaTactics.Pranam.Targeting;
+using PranaTactics.Prana;
 using PranaTactics.Unit;
 
 namespace PranaTactics.Pranam
@@ -15,6 +17,25 @@ namespace PranaTactics.Pranam
     public abstract class AttackerBase : PranamBase
     {
         protected override IAttackTargetSelection TargetSelection => NearestAttackTargetSelection.Instance;
+
+        /// <summary>
+        /// 身体の半分以上が見えている場合に近接攻撃とハイライトを許可します。
+        /// </summary>
+        public override bool CanSeeTarget(UnitBehavior targetUnit)
+        {
+            return TryGetMeleeAimPoint(targetUnit, out _);
+        }
+
+        /// <summary>
+        /// 所有者の視点から敵の露出部分へ向ける近接攻撃の照準点を取得します。
+        /// </summary>
+        private bool TryGetMeleeAimPoint(UnitBehavior targetUnit, out Vector3 aimPoint)
+        {
+            aimPoint = default;
+            MicroUnitBehavior targetMicroUnit = targetUnit != null ? targetUnit.GetMicroUnitBehavior() : null;
+            return targetMicroUnit != null && TryGetVisionSensor(out VisionSensor sensor) &&
+                sensor.TryGetVisibleBodyPoint(targetMicroUnit, 0.5f, out aimPoint);
+        }
 
         /// <summary>
         /// 接近から帰還まで、開始時に決定した近接攻撃対象を共有します。
@@ -31,9 +52,14 @@ namespace PranaTactics.Pranam
         private const float k_ReachDistance = 0.1f;
 
         /// <summary>
-        /// 攻撃対象へ接近するときの標準補間率です。
+        /// 踏み込み前に確定した対象までの距離です。
         /// </summary>
-        private const float k_DefaultAttackPositionRatio = 0.75f;
+        private float _attackStartDistance;
+
+        /// <summary>
+        /// 斬撃の終了まで身体を攻撃位置へ保持する経過時間です。
+        /// </summary>
+        private float _swingElapsed;
 
         /// <summary>
         /// 方向ベクトルを有効と判断する最小二乗距離です。
@@ -241,16 +267,12 @@ namespace PranaTactics.Pranam
         /// <param name="target">
         /// 攻撃対象です。
         /// </param>
-        /// <param name="positionRatio">
-        /// 自身を0、対象を1とした攻撃位置の補間率です。
-        /// </param>
         /// <returns>
         /// 計算されたワールド座標です。
         /// 対象が無効な場合は現在位置です。
         /// </returns>
         public Vector3 CalculateAttackPosition(
-            GameObject target,
-            float positionRatio = k_DefaultAttackPositionRatio)
+            GameObject target)
         {
             if (_microUnitBehavior == null)
             {
@@ -265,10 +287,15 @@ namespace PranaTactics.Pranam
                 return selfPosition;
             }
 
-            return Vector3.Lerp(
-                selfPosition,
-                target.transform.position,
-                Mathf.Clamp01(positionRatio));
+            BoardManager board = BoardManager.Instance;
+            if (board == null)
+            {
+                return selfPosition;
+            }
+
+            Vector3 lungeTarget = AttackerSlashShape.GetLungePosition(selfPosition, target.transform.position,
+                board.CellsToDistance(1.0f));
+            return _microUnitBehavior.LimitGroundedLunge(lungeTarget);
         }
 
         /// <summary>
@@ -277,15 +304,11 @@ namespace PranaTactics.Pranam
         /// <param name="target">
         /// 攻撃対象です。
         /// </param>
-        /// <param name="positionRatio">
-        /// 自身を0、対象を1とした攻撃位置の補間率です。
-        /// </param>
         /// <returns>
         /// 攻撃移動を開始できた場合は<c>true</c>です。
         /// </returns>
         protected bool BeginAttackMovement(
-            GameObject target,
-            float positionRatio = k_DefaultAttackPositionRatio)
+            GameObject target)
         {
             if (!_isInitialized ||
                 _state != AttackState.Idle ||
@@ -301,10 +324,11 @@ namespace PranaTactics.Pranam
             _startPosition =
                 _microUnitBehavior.transform.position;
 
+            _attackStartDistance = Vector3.Distance(_startPosition, target.transform.position);
+
             _attackPosition =
                 CalculateAttackPosition(
-                    target,
-                    positionRatio);
+                    target);
 
             _state = AttackState.Moving;
 
@@ -357,28 +381,28 @@ namespace PranaTactics.Pranam
             }
 
             UnitStatus targetStatus = _target.GetComponent<MicroUnitBehavior>()?.GetUnitStatus();
-            if (targetStatus == null || !targetStatus.IsAlive)
+            if (targetStatus == null || !targetStatus.IsAlive ||
+                !TryGetMeleeAimPoint(_target.GetComponent<MicroUnitBehavior>()?.UnitBehavior, out Vector3 aimPoint))
             {
                 BeginReturnMovement();
                 return;
             }
 
             _state = AttackState.Attacking;
+            _swingElapsed = 0.0f;
 
             Vector3 instantiatePosition =
-                _microUnitBehavior.transform.position;
+                _startPosition;
 
             Vector3 attackDirection =
-                _target.transform.position -
-                instantiatePosition;
-
-            attackDirection.y = 0.0f;
+                AttackerSlashShape.GetAttackDirection(instantiatePosition, aimPoint, _microUnitBehavior.transform.forward);
 
             Quaternion instantiateRotation =
                 attackDirection.sqrMagnitude >
                 k_MinimumDirectionSqrMagnitude
                     ? Quaternion.LookRotation(
-                        attackDirection.normalized)
+                        attackDirection,
+                        Mathf.Abs(Vector3.Dot(attackDirection, Vector3.up)) > 0.99f ? Vector3.forward : Vector3.up)
                     : _microUnitBehavior.transform.rotation;
 
             CreateAttackObject(
@@ -395,8 +419,6 @@ namespace PranaTactics.Pranam
                 k_MinimumDirectionSqrMagnitude
                     ? attackDirection.normalized
                     : _microUnitBehavior.transform.forward);
-
-            BeginReturnMovement();
         }
 
         /// <summary>
@@ -449,6 +471,11 @@ namespace PranaTactics.Pranam
                     return;
 
                 case AttackState.Attacking:
+                    _swingElapsed += Time.deltaTime;
+                    if (_swingElapsed >= _pranamData.SwingDuration)
+                    {
+                        BeginReturnMovement();
+                    }
                     return;
 
                 case AttackState.Returning:
@@ -559,7 +586,14 @@ namespace PranaTactics.Pranam
                 new()
                 {
                     PlayerId = playerId,
+                    IsMain = _isMain,
+                    PranamNumber = _number,
                     TargetPlayerId = targetPlayerId,
+                    MeleeRange = _diameter,
+                    MeleeStartDistance = _attackStartDistance,
+                    MeleeCellSpacing = BoardManager.Instance.CellsToDistance(1.0f),
+                    MeleeLungeDistance = Vector3.Distance(_startPosition, _attackPosition),
+                    MeleeDuration = _pranamData.SwingDuration,
                     DefinitionId = _pranamData.name
                 };
 

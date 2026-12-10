@@ -49,6 +49,8 @@ namespace PranaTactics.UI.Screens.PranamProfile
                 DefencePranamData defence => new PranamProfileMetrics(data, "DEFENSE", null, null, defence.DefensePower, defence.RecoveryTime, "防御力"),
                 AttackOptionPranamData attackOption => new PranamProfileMetrics(data, "OPTION", attackOption.Diameter, attackOption.Angle, attackOption.AttackPower, attackOption.RecoveryTime),
                 OptionPranamData option => new PranamProfileMetrics(data, "OPTION", null, null, null, option.RecoveryTime),
+                ExplosiveTrapperPranamData trap => new PranamProfileMetrics(data, "OPTION", null, null, trap.AttackPower, trap.RecoveryTime),
+                TrapperPranamData trap => new PranamProfileMetrics(data, "OPTION", null, null, null, trap.RecoveryTime),
                 _ => new PranamProfileMetrics(data, "PRANAM", null, null, null, null)
             };
         }

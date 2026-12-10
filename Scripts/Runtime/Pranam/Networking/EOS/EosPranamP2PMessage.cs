@@ -1,3 +1,4 @@
+#if !EOS_DISABLE
 using System;
 using Newtonsoft.Json;
 using UnityEngine;
@@ -83,6 +84,12 @@ namespace PranaTactics.Pranam.Networking.EOS
         /// </summary>
         [JsonProperty("SourcePranamSlot")]
         public int SourcePranamSlot = -1;
+
+        /// <summary>
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は情報なしです。
+        /// </summary>
+        [JsonProperty("SourceControl")]
+        public int SourceControl = -1;
 
         /// <summary>
         /// 命中時の減速率です。
@@ -472,3 +479,4 @@ namespace PranaTactics.Pranam.Networking.EOS
         }
     }
 }
+#endif

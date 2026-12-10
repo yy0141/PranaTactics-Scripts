@@ -45,6 +45,26 @@ namespace PranaTactics.UI.Gameplay
         private bool _isHighlighted;
 
         /// <summary>
+        /// 背景の面を変更せず、パネル枠線だけへ適用する不透明度です。
+        /// </summary>
+        private float _borderAlpha = 1.0f;
+
+        /// <summary>
+        /// パネル枠線の不透明度を変更し、値が変わった場合だけ再描画します。
+        /// </summary>
+        public void SetBorderAlpha(float alpha)
+        {
+            float validAlpha = Mathf.Clamp01(alpha);
+            if (Mathf.Approximately(_borderAlpha, validAlpha))
+            {
+                return;
+            }
+
+            _borderAlpha = validAlpha;
+            SetVerticesDirty();
+        }
+
+        /// <summary>
         /// 選択中の兵装を色付きの背景で強調します。
         /// </summary>
         public void SetHighlighted(bool isHighlighted)
@@ -137,6 +157,8 @@ namespace PranaTactics.UI.Gameplay
                 DrawSurfaceGauge(helper, points, rect);
             }
 
+            Color borderColor = color;
+            borderColor.a *= _borderAlpha;
             for (int index = 0; index < points.Length; index++)
             {
                 int next = (index + 1) % points.Length;
@@ -145,7 +167,7 @@ namespace PranaTactics.UI.Gameplay
                 Vector2 direction = (end - start).normalized;
                 Vector2 offset = new(-direction.y, direction.x);
                 DrawQuad(helper, start, end, end + offset * _thickness,
-                    start + offset * _thickness, color);
+                    start + offset * _thickness, borderColor);
             }
         }
 

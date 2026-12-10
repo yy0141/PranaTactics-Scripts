@@ -7,6 +7,11 @@ namespace PranaTactics.Combat
     public struct ThreatData
     {
         /// <summary>
+        /// 攻撃の破棄と非表示を戦闘補助が確認するための実体です。
+        /// </summary>
+        public GameObject Projectile;
+
+        /// <summary>
         /// 攻撃を行ったプレイヤーの識別子です。
         /// </summary>
         public int AttackerPlayerId;
@@ -50,6 +55,18 @@ namespace PranaTactics.Combat
         /// 攻撃方向が対象に合わせて継続的に更新されるかどうかを示します。
         /// </summary>
         public bool IsTracking;
+
+        /// <summary>
+        /// 落下軌道を持つ弾です。破棄後は命中予測から除外します。
+        /// </summary>
+        public GameObject OverheadProjectile;
+
+        /// <summary>
+        /// 通知時点から落下開始位置に到達するまでの秒数です。
+        /// </summary>
+        public float DescentDelay;
+
+        public bool IsOverhead => OverheadProjectile is not null;
 
         /// <summary>
         /// 脅威情報に関連付けられた時刻です。

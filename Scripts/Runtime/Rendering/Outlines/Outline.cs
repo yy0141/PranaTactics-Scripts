@@ -41,6 +41,13 @@ namespace PranaTactics.Rendering.Outlines
         [Range(0.0f, 40.0f)]
         [SerializeField]
         private float _outlineWidth = 2.0f;
+
+        /// <summary>
+        /// 輪郭色をモデル内部へ重ねる不透明度です。0の場合は輪郭のみ表示します。
+        /// </summary>
+        [Range(0.0f, 1.0f)]
+        [SerializeField]
+        private float _silhouetteOpacity;
         /// <summary>
         /// 通常のハイライトより優先して表示するターゲット指定の状態です。
         /// </summary>
@@ -78,6 +85,12 @@ namespace PranaTactics.Rendering.Outlines
             set => _outlineWidth = float.IsNaN(value) || float.IsInfinity(value) ? 0.0f : Mathf.Clamp(value, 0.0f, 40.0f);
         }
 
+        public float SilhouetteOpacity
+        {
+            get => enabled ? _silhouetteOpacity : 0.0f;
+            set => _silhouetteOpacity = float.IsNaN(value) || float.IsInfinity(value) ? 0.0f : Mathf.Clamp01(value);
+        }
+
         /// <summary>
         /// 通常の色・幅・有効状態を維持しながら、ターゲット指定の枠線を重ねます。
         /// </summary>
@@ -111,6 +124,7 @@ namespace PranaTactics.Rendering.Outlines
         private void OnValidate()
         {
             OutlineWidth = _outlineWidth;
+            SilhouetteOpacity = _silhouetteOpacity;
         }
 
         private void OnEnable()
@@ -149,6 +163,7 @@ namespace PranaTactics.Rendering.Outlines
             _maskMaterial.SetInt("_OutlineMode", (int)OutlineMode);
             _maskMaterial.SetFloat("_OutlineWidth", OutlineMode == Mode.SilhouetteOnly ? 0.0f : OutlineWidth);
             _maskMaterial.SetColor("_OutlineColor", OutlineColor);
+            _maskMaterial.SetFloat("_SilhouetteOpacity", SilhouetteOpacity);
             return _maskMaterial;
         }
     }

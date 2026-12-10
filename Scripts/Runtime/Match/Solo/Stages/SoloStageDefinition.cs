@@ -1,6 +1,8 @@
 using System;
 using UnityEngine;
 
+using PranaTactics.AI.Solo;
+
 namespace PranaTactics.Match.Solo.Stages
 {
     /// <summary>
@@ -19,9 +21,16 @@ namespace PranaTactics.Match.Solo.Stages
         [SerializeField]
         private string _description;
 
+        /// <summary>
+        /// このステージを表示する難易度カテゴリです。
+        /// </summary>
+        [SerializeField]
+        private AiDifficulty _difficulty;
+
         [SerializeField]
         private TextAsset _battleConfiguration;
 
+        public AiDifficulty Difficulty => _difficulty;
         public string StageId => _stageId;
         public string DisplayName => _displayName;
         public string Description => _description;
@@ -37,7 +46,15 @@ namespace PranaTactics.Match.Solo.Stages
                 throw new InvalidOperationException($"ステージ設定が不足しています: {name}");
             }
 
-            return SoloBattleConfiguration.Parse(_battleConfiguration.text);
+            SoloBattleConfiguration configuration = SoloBattleConfiguration.Parse(_battleConfiguration.text);
+            if ((_difficulty != AiDifficulty.Easy && _difficulty != AiDifficulty.Normal &&
+                _difficulty != AiDifficulty.Hard && _difficulty != AiDifficulty.Disaster) ||
+                configuration.EnemyAi?.Difficulty != _difficulty)
+            {
+                throw new InvalidOperationException($"ステージカテゴリと敵AI難易度が一致しません: {name}");
+            }
+
+            return configuration;
         }
     }
 }

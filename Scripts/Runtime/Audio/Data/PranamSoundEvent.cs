@@ -24,6 +24,7 @@ namespace PranaTactics.Audio
         Warning,
         UnitHit = 15,
         TrapPlace = 16,
-        TrapActivate = 17
+        TrapActivate = 17,
+        Explosion = 18
     }
 }

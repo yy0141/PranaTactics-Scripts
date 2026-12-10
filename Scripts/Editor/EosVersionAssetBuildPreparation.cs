@@ -25,6 +25,11 @@ namespace PranaTactics.Editor
         /// </summary>
         public void OnPreprocessBuild(BuildReport report)
         {
+            if (GamePlayerBuild.IsExcludingEos)
+            {
+                return;
+            }
+
             if (!File.Exists(k_VersionAssetPath) && !File.Exists(k_VersionAssetPath + ".meta"))
             {
                 return;

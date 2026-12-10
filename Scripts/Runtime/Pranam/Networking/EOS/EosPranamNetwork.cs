@@ -1,3 +1,4 @@
+#if !EOS_DISABLE
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
@@ -345,13 +346,17 @@ namespace PranaTactics.Pranam.Networking.EOS
         /// <param name="sourcePranamSlot">
         /// 発射時の兵装スロットです。不明な場合は-1です。
         /// </param>
+        /// <param name="sourceControl">
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は現在の操作状態を使用します。
+        /// </param>
         public void HitUnit(
             int attackerPlayerId,
             int targetPlayerId,
             float damage,
             float hitSlowdownRatio = 0.0f,
             float hitSlowdownDurationSeconds = 0.0f,
-            int sourcePranamSlot = -1)
+            int sourcePranamSlot = -1,
+            int sourceControl = -1)
         {
             ProcessAuthoritativeHit(
                 attackerPlayerId,
@@ -360,7 +365,7 @@ namespace PranaTactics.Pranam.Networking.EOS
                 damage,
                 hitSlowdownRatio,
                 hitSlowdownDurationSeconds,
-                sourcePranamSlot);
+                sourcePranamSlot, sourceControl);
         }
 
         /// <summary>
@@ -388,6 +393,9 @@ namespace PranaTactics.Pranam.Networking.EOS
         /// <param name="sourcePranamSlot">
         /// 発射時の兵装スロットです。不明な場合は-1です。
         /// </param>
+        /// <param name="sourceControl">
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は現在の操作状態を使用します。
+        /// </param>
         public void HitAndDestroy(
             int attackerPlayerId,
             int pranaId,
@@ -395,7 +403,8 @@ namespace PranaTactics.Pranam.Networking.EOS
             float damage,
             float hitSlowdownRatio = 0.0f,
             float hitSlowdownDurationSeconds = 0.0f,
-            int sourcePranamSlot = -1)
+            int sourcePranamSlot = -1,
+            int sourceControl = -1)
         {
             ProcessAuthoritativeHit(
                 attackerPlayerId,
@@ -404,7 +413,7 @@ namespace PranaTactics.Pranam.Networking.EOS
                 damage,
                 hitSlowdownRatio,
                 hitSlowdownDurationSeconds,
-                sourcePranamSlot);
+                sourcePranamSlot, sourceControl);
         }
 
         /// <summary>
@@ -523,6 +532,9 @@ namespace PranaTactics.Pranam.Networking.EOS
         /// <param name="sourcePranamSlot">
         /// 発射時の兵装スロットです。不明な場合は-1です。
         /// </param>
+        /// <param name="sourceControl">
+        /// 発射時の操作側です。0はAI、1はプレイヤー、-1は現在の操作状態を使用します。
+        /// </param>
         private void ProcessAuthoritativeHit(
             int attackerPlayerId,
             int pranaId,
@@ -530,7 +542,8 @@ namespace PranaTactics.Pranam.Networking.EOS
             float damage,
             float hitSlowdownRatio = 0.0f,
             float hitSlowdownDurationSeconds = 0.0f,
-            int sourcePranamSlot = -1)
+            int sourcePranamSlot = -1,
+            int sourceControl = -1)
         {
             TryBindOnlineService();
 
@@ -565,7 +578,7 @@ namespace PranaTactics.Pranam.Networking.EOS
                 damage,
                 hitSlowdownRatio,
                 hitSlowdownDurationSeconds,
-                sourcePranamSlot);
+                sourcePranamSlot, sourceControl);
 
             if (pranaId >= 0)
             {
@@ -583,6 +596,7 @@ namespace PranaTactics.Pranam.Networking.EOS
             message.HitSlowdownRatio = hitSlowdownRatio;
             message.HitSlowdownDurationSeconds = hitSlowdownDurationSeconds;
             message.SourcePranamSlot = sourcePranamSlot;
+            message.SourceControl = sourceControl;
             message.PranaId = pranaId;
 
             if (!TryBroadcast(
@@ -754,7 +768,7 @@ namespace PranaTactics.Pranam.Networking.EOS
                 message.Damage,
                 message.HitSlowdownRatio,
                 message.HitSlowdownDurationSeconds,
-                message.SourcePranamSlot);
+                message.SourcePranamSlot, message.SourceControl);
 
             if (message.PranaId >= 0)
             {
@@ -1249,3 +1263,4 @@ namespace PranaTactics.Pranam.Networking.EOS
         }
     }
 }
+#endif

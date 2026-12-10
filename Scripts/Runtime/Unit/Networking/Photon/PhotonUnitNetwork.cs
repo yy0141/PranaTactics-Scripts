@@ -92,7 +92,8 @@ namespace PranaTactics.Unit.Networking.Photon
                 ++_feedbackSequence,
                 result.AttackerId,
                 (int)result.Kind,
-                (int)result.Side);
+                (int)result.Side,
+                result.SourcePranamSlot);
         }
 
         /// <summary>
@@ -104,10 +105,11 @@ namespace PranaTactics.Unit.Networking.Photon
             int attackerId,
             int kind,
             int side,
+            int sourcePranamSlot,
             PhotonMessageInfo messageInfo)
         {
             if (!CanApplyRpc(messageInfo, nameof(RpcCombatFeedback)) ||
-                sequence <= _lastFeedbackSequence || attackerId < 0 ||
+                sequence <= _lastFeedbackSequence || attackerId < 0 || sourcePranamSlot < -1 ||
                 !Enum.IsDefined(typeof(CombatFeedbackKind), kind) ||
                 !Enum.IsDefined(typeof(CombatFeedbackSide), side))
             {
@@ -119,7 +121,8 @@ namespace PranaTactics.Unit.Networking.Photon
                 attackerId,
                 UnitBehavior.PlayerId,
                 (CombatFeedbackKind)kind,
-                (CombatFeedbackSide)side));
+                (CombatFeedbackSide)side,
+                sourcePranamSlot));
         }
 
         /// <summary>

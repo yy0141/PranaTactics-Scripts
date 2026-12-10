@@ -1,6 +1,4 @@
-using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Serialization;
 
 using PranaTactics.Combat;
 using PranaTactics.Unit;
@@ -39,12 +37,10 @@ namespace PranaTactics.Prana
         /// 攻撃判定として使用するBoxColliderです。
         /// </summary>
         private BoxCollider _hitbox;
-
         /// <summary>
-        /// この攻撃ですでに処理したプレイヤーIDです。
+        /// 毎フレームの重なり確認で再利用する検出結果です。
         /// </summary>
-        private readonly HashSet<int>
-            _processedPlayerIds = new();
+        private Collider[] _overlappingColliders = new Collider[32];
 
         /// <summary>
         /// 必要なコンポーネントへの参照を取得します。
@@ -55,12 +51,11 @@ namespace PranaTactics.Prana
         }
 
         /// <summary>
-        /// コンポーネントが有効になったとき、
-        /// 前回の命中対象を初期化します。
+        /// 描画フレームごとの回転後も重なりを確認し、薄い斬撃の接触を物理更新間隔で見逃しません。
         /// </summary>
-        private void OnEnable()
+        private void LateUpdate()
         {
-            _processedPlayerIds.Clear();
+            CheckOverlap();
         }
 
         /// <summary>
@@ -68,7 +63,7 @@ namespace PranaTactics.Prana
         /// </summary>
         private void Start()
         {
-            CheckInitialOverlap();
+            CheckOverlap();
         }
 
         /// <summary>
@@ -101,19 +96,6 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            if (!TryGetTargetPlayerId(
-                    hitCollider,
-                    out int targetPlayerId))
-            {
-                return;
-            }
-
-            if (!_processedPlayerIds.Add(
-                    targetPlayerId))
-            {
-                return;
-            }
-
             _attackerPrana.HandleHit(
                 hitCollider);
         }
@@ -138,8 +120,7 @@ namespace PranaTactics.Prana
                 return true;
             }
 
-            if (hitCollider.transform.root ==
-                transform.root)
+            if (hitCollider.transform.IsChildOf(_attackerPrana.transform))
             {
                 return true;
             }
@@ -224,10 +205,9 @@ namespace PranaTactics.Prana
         }
 
         /// <summary>
-        /// 攻撃判定の生成時点でBoxColliderと
-        /// 重なっている全ての対象を処理します。
+        /// 初期配置と回転後のBoxColliderに重なる全対象を確認します。
         /// </summary>
-        private void CheckInitialOverlap()
+        private void CheckOverlap()
         {
             if (_attackerPrana == null)
             {
@@ -262,19 +242,32 @@ namespace PranaTactics.Prana
                     _hitbox.size * 0.5f,
                     absoluteScale);
 
-            Collider[] overlappingColliders =
-                Physics.OverlapBox(
+            int count;
+            do
+            {
+                count = Physics.OverlapBoxNonAlloc(
                     worldCenter,
                     worldHalfExtents,
+                    _overlappingColliders,
                     transform.rotation,
                     _collisionMask,
                     QueryTriggerInteraction.Collide);
+                if (count == _overlappingColliders.Length)
+                {
+                    System.Array.Resize(ref _overlappingColliders, _overlappingColliders.Length * 2);
+                }
+                else
+                {
+                    break;
+                }
+            }
+            while (true);
 
-            foreach (Collider overlappingCollider in
-                    overlappingColliders)
+            for (int index = 0; index < count; index++)
             {
                 ProcessHitCollider(
-                    overlappingCollider);
+                    _overlappingColliders[index]);
+                _overlappingColliders[index] = null;
             }
         }
 

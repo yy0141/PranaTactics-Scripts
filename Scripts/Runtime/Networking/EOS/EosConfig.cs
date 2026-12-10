@@ -1,3 +1,4 @@
+#if !EOS_DISABLE
 using UnityEngine;
 
 namespace PranaTactics.Networking.EOS
@@ -91,3 +92,4 @@ namespace PranaTactics.Networking.EOS
         public uint MaximumPacketSize = 1170;
     }
 }
+#endif

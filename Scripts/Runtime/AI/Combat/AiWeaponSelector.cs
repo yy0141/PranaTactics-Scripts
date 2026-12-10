@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
+using PranaTactics.Board;
 using PranaTactics.Core;
 using PranaTactics.Pranam;
 using PranaTactics.Unit;
@@ -122,11 +123,19 @@ namespace PranaTactics.AI.Solo
             return empty;
         }
 
+        /// <summary>
+        /// 全装備から交戦距離に合う兵装を選び、その実射程に合わせた移動距離を構築します。
+        /// </summary>
+        /// <param name="targetDistance">
+        /// 観測済みの交戦地点までのMapUnit上の距離です。未指定の場合はロールの基本距離を使用します。
+        /// </param>
         public AiRoleProfile BuildMovementProfile(
             UnitBehavior unit,
             string unitRoleId,
             float cellSpacing,
-            out AiWeaponProfile plannedWeapon)
+            out AiWeaponProfile plannedWeapon,
+            float targetDistance = float.NaN,
+            bool preferSniper = false)
         {
             AiRoleProfile defaultProfile = AiRoleProfile.Create(unitRoleId);
             float safeCellSpacing = Mathf.Max(0.1f, cellSpacing);
@@ -143,7 +152,9 @@ namespace PranaTactics.AI.Solo
                 defaultProfile,
                 safeCellSpacing,
                 currentPrana,
-                maximumPrana);
+                maximumPrana,
+                targetDistance,
+                preferSniper);
 
             if (plannedWeapon == null)
             {
@@ -282,7 +293,7 @@ namespace PranaTactics.AI.Solo
                     utility -= AiCombatDecisionPolicy.EvaluateWeaponRepetitionPenalty(attackSeconds);
                 }
 
-                int rangePriority = IsWithinRange(weapon, targetDistance) ? 1 : 0;
+                int rangePriority = GetRangePriority(weapon, targetDistance);
                 int situationPriority = GetSituationPriority(weapon, selectionContext);
                 bool isBetter = rangePriority > bestRangePriority ||
                     (rangePriority == bestRangePriority &&
@@ -352,6 +363,12 @@ namespace PranaTactics.AI.Solo
                 return float.NegativeInfinity;
             }
 
+            if (targetDistance >= weapon.MinimumRange && targetDistance <= weapon.MaximumRange &&
+                selectionContext?.HasClearFireLane?.Invoke(weapon) == false)
+            {
+                return float.NegativeInfinity;
+            }
+
             float situationUtility = EvaluateSituation(weapon, selectionContext);
 
             if (float.IsNegativeInfinity(situationUtility))
@@ -392,7 +409,7 @@ namespace PranaTactics.AI.Solo
             }
 
             return rangeUtility + roleUtility + weapon.ExpectedDamage * 0.25f - survivalPenalty +
-                situationUtility;
+                situationUtility + AiAreaAttackPolicy.Evaluate(weapon, selectionContext);
         }
 
         public float Evaluate(
@@ -565,6 +582,26 @@ namespace PranaTactics.AI.Solo
         }
 
         /// <summary>
+        /// 実射程内で使用できる兵装のうち、交戦距離が得意距離に収まる兵装を優先します。
+        /// </summary>
+        /// <remarks>
+        /// 近接兵装は実射程内全体を得意距離として扱います。
+        /// 他カテゴリも得意距離から外れるだけで使用禁止にはしません。
+        /// </remarks>
+        private static int GetRangePriority(AiWeaponProfile weapon, float targetDistance)
+        {
+            if (!IsWithinRange(weapon, targetDistance))
+            {
+                return 0;
+            }
+
+            float preferredMinimum = Mathf.Lerp(weapon.MinimumRange, weapon.MaximumRange, weapon.PreferredMinimumFactor);
+            float preferredMaximum = Mathf.Lerp(weapon.MinimumRange, weapon.MaximumRange, weapon.PreferredMaximumFactor);
+            return AiId.Equals(weapon.WeaponRoleId, AiRoleIds.Attacker) ||
+                (targetDistance >= preferredMinimum && targetDistance <= preferredMaximum) ? 2 : 1;
+        }
+
+        /// <summary>
         /// 生成済みの扇形または武器データの実射程から、判断用の兵装情報を構築します。
         /// </summary>
         /// <remarks>
@@ -618,6 +655,7 @@ namespace PranaTactics.AI.Solo
                 "MaximumRange",
                 "MaxRange",
                 "AttackRange",
+                "Radius",
                 "RangeDistance",
                 "MAX_RANGE",
                 "_maximumRange",
@@ -626,12 +664,13 @@ namespace PranaTactics.AI.Solo
                 ? slotRoot.GetChild(slot).GetComponent<PranamBase>() : null;
             float runtimeRange = runtimePranam != null ? runtimePranam.GetAttackRangeRadius() : 0.0f;
             float diameter = AiReflection.ReadFloat(data, 0.0f, "Diameter", "_diameter");
-            Vector3 parentScale = slotRoot != null ? slotRoot.lossyScale : Vector3.one;
+            BoardManager board = BoardManager.Instance;
+            float rangeCellSpacing = board != null ? board.CellsToDistance(1.0f) : cellSpacing;
 
             maximumRange = AiCombatDecisionPolicy.ResolveAttackRange(
                 runtimeRange,
                 diameter,
-                Mathf.Max(Mathf.Abs(parentScale.x), Mathf.Abs(parentScale.z)),
+                rangeCellSpacing,
                 maximumRange);
             minimumRange = Mathf.Min(minimumRange, maximumRange);
             float cost = AiReflection.ReadFloat(
@@ -673,7 +712,10 @@ namespace PranaTactics.AI.Solo
                 WeaponRoleId = role.Id,
                 WeaponRole = role.LegacyRole,
                 VisibilityRequirement = visibilityRequirement,
-                UseMode = hasDefinition ? definition.UseMode : AiWeaponUseMode.Attack,
+                UseMode = data is TrapperPranamData ? AiWeaponUseMode.Trap :
+                    hasDefinition ? definition.UseMode : AiWeaponUseMode.Attack,
+                Data = data,
+                AreaRadius = ResolveAreaRadius(data, ResolveMicroToMapScale(slotRoot)),
                 MinimumRange = Mathf.Max(0.0f, minimumRange),
                 MaximumRange = Mathf.Max(minimumRange + 0.1f, maximumRange),
                 PreferredMinimumFactor = hasDefinition ? definition.PreferredMinimumFactor : 0.20f,
@@ -707,6 +749,46 @@ namespace PranaTactics.AI.Solo
             }
 
             return profile;
+        }
+
+        /// <summary>
+        /// 射撃・銃撃兵装の有効な爆風半径を戦術マップの距離へ変換します。
+        /// </summary>
+        private static float ResolveAreaRadius(PranamData data, float microToMapScale)
+        {
+            ShooterExplosionSettings explosion = data switch
+            {
+                ShooterPranamData shooter => shooter.Explosion,
+                GunnerPranamData gunner => gunner.Explosion,
+                _ => null
+            };
+            return explosion != null && explosion.Enabled
+                ? explosion.Radius * microToMapScale
+                : 0.0f;
+        }
+
+        /// <summary>
+        /// ミクロ空間の爆風半径を戦術マップの距離へ変換します。
+        /// </summary>
+        private static float ResolveMicroToMapScale(Transform slotRoot)
+        {
+            Board.BoardManager board = Board.BoardManager.Instance;
+            if (board != null)
+            {
+                TacticalMapUnitBehavior map = slotRoot != null
+                    ? slotRoot.GetComponentInParent<TacticalMapUnitBehavior>(true) : null;
+                if (map != null)
+                {
+                    Vector2Int coordinate = map.GetCurrentCoordinate();
+                    float microScale = board.GetMicroPhaseHexCellScale(coordinate.x, coordinate.y).x;
+                    if (microScale > 0.0001f)
+                    {
+                        return Mathf.Abs(board.GetMapHexCellScale(coordinate.x, coordinate.y).x / microScale);
+                    }
+                }
+            }
+
+            return 1.0f;
         }
 
         /// <summary>
@@ -798,18 +880,26 @@ namespace PranaTactics.AI.Solo
             return expected;
         }
 
-        private static AiWeaponProfile SelectPlanningWeapon(
+        /// <summary>
+        /// ロールによる装備制限を設けず、射程内の兵装を優先して移動計画用の攻撃兵装を選びます。
+        /// </summary>
+        private AiWeaponProfile SelectPlanningWeapon(
             string unitRoleId,
             IReadOnlyList<AiWeaponProfile> weapons,
             AiRoleProfile roleProfile,
             float cellSpacing,
             float currentPrana,
-            float maximumPrana)
+            float maximumPrana,
+            float targetDistance,
+            bool preferSniper)
         {
             AiWeaponProfile best = null;
             float bestScore = float.NegativeInfinity;
             AiRoleDefinition unitRole = AiDefinitionRegistry.GetRole(unitRoleId);
             float roleMiddle = (roleProfile.PreferredMinimumCells + roleProfile.PreferredMaximumCells) * 0.5f;
+            bool adaptsToDistance = !float.IsNaN(targetDistance) &&
+                !float.IsInfinity(targetDistance) && targetDistance >= 0.0f;
+            int bestRangePriority = int.MinValue;
 
             foreach (AiWeaponProfile weapon in weapons)
             {
@@ -831,8 +921,22 @@ namespace PranaTactics.AI.Solo
                     weapon.ExpectedDamage) * 0.08f - weapon.PranaCost * 0.15f +
                     (weapon.IsMain ? 0.5f : 0.0f);
 
-                if (score > bestScore)
+                int rangePriority = 0;
+                if (adaptsToDistance)
                 {
+                    score = Evaluate(unitRoleId, weapon, targetDistance, currentPrana, maximumPrana);
+                    rangePriority = GetRangePriority(weapon, targetDistance);
+                }
+
+                if (preferSniper && unitRole.LegacyRole == AiUnitRole.Sniper && weapon.WeaponRole == AiUnitRole.Sniper)
+                {
+                    rangePriority += 10;
+                }
+
+                if (rangePriority > bestRangePriority ||
+                    (rangePriority == bestRangePriority && score > bestScore))
+                {
+                    bestRangePriority = rangePriority;
                     bestScore = score;
                     best = weapon;
                 }

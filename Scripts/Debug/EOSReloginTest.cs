@@ -1,3 +1,4 @@
+#if !EOS_DISABLE
 using UnityEngine;
 using Epic.OnlineServices;
 using Epic.OnlineServices.Auth;
@@ -100,3 +101,4 @@ public class EOSReloginTest : MonoBehaviour
             });
     }
 }
+#endif

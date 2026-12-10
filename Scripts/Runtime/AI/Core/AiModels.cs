@@ -12,7 +12,9 @@ namespace PranaTactics.AI.Solo
         Shooter = 1,
         Gunner = 2,
         Sniper = 3,
-        GenericSafe = 4
+        GenericSafe = 4,
+        Supporter = 5,
+        AllRounder = 6
     }
 
     public enum AiVisibilityRequirement
@@ -27,7 +29,8 @@ namespace PranaTactics.AI.Solo
         Attack,
         Defense,
         Utility,
-        Passive
+        Passive,
+        Trap
     }
 
     public enum AiContactState
@@ -71,6 +74,9 @@ namespace PranaTactics.AI.Solo
         public const string CoordinatedStrike = "task.coordinated_strike";
 
         public const string SelfPreserve = "task.self_preserve";
+
+        public const string TrapAmbush = "task.trap_ambush";
+        public const string TrapFollowUp = "task.trap_follow_up";
     }
 
     public sealed class AiRoleProfile
@@ -196,6 +202,9 @@ namespace PranaTactics.AI.Solo
         private readonly HashSet<string> _abilityTags = new HashSet<string>(
             System.StringComparer.OrdinalIgnoreCase);
 
+        public PranamData Data { get; set; }
+        public float AreaRadius { get; set; }
+
         public int Slot
         {
             get; set;
@@ -311,6 +320,9 @@ namespace PranaTactics.AI.Solo
     /// </summary>
     public sealed class AiWeaponSelectionContext
     {
+        internal System.Func<AiWeaponProfile, bool> HasClearFireLane { get; set; }
+        public IReadOnlyList<AiPublicUnitState> ObservedEnemies { get; set; }
+        public int TargetPlayerId { get; set; } = -1;
         public AiContactState ContactState
         {
             get; private set;
@@ -346,6 +358,10 @@ namespace PranaTactics.AI.Solo
 
     public sealed class AiUnitPlan
     {
+        internal List<Vector2Int> SniperPositions { get; } = new();
+        internal int SniperActionPointCost { get; set; }
+        internal int ReserveRouteSteps { get; set; }
+
         public UnitBehavior Target
         {
             get; set;
@@ -429,6 +445,9 @@ namespace PranaTactics.AI.Solo
 
     public sealed class AiEnemyContact
     {
+        public bool WasStealthObserved { get; set; }
+        public bool WasGravityRestrained { get; set; }
+        public bool WasStealthSuppressed { get; set; }
         public bool HasObservedPosition
         {
             get; set;
@@ -492,6 +511,9 @@ namespace PranaTactics.AI.Solo
 
     public sealed class AiPublicUnitState
     {
+        public bool WasStealthObserved { get; set; }
+        public bool IsGravityRestrained { get; set; }
+        public bool IsStealthSuppressed { get; set; }
         public UnitBehavior Unit
         {
             get; set;

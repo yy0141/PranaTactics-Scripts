@@ -166,7 +166,12 @@ namespace PranaTactics.Prana
                 return;
             }
 
-            FollowPreparationOwner();
+            if (CheckPreparationTimeout() || IsPalmLaunchPending())
+            {
+                return;
+            }
+
+            UpdateLaunchPreparation();
 
             float deltaTime =
                 Time.deltaTime;

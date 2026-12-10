@@ -103,7 +103,7 @@ namespace PranaTactics.UI.Screens.PranamProfile
 
             try
             {
-                AsyncOperation operation = SceneManager.LoadSceneAsync(k_SceneName, LoadSceneMode.Additive);
+                AsyncOperation operation = UiSceneNavigation.LoadAdditive(k_SceneName);
 
                 if (operation == null)
                 {
@@ -115,7 +115,7 @@ namespace PranaTactics.UI.Screens.PranamProfile
 
                 if (scene.IsValid() && scene.isLoaded)
                 {
-                    SceneManager.SetActiveScene(scene);
+                    UiSceneNavigation.Activate(scene);
                 }
             }
             finally

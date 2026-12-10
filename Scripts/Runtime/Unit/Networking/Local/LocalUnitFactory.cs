@@ -15,6 +15,28 @@ namespace PranaTactics.Unit.Networking.Local
     /// </remarks>
     public sealed class LocalUnitFactory : IUnitFactory
     {
+#if UNITY_EDITOR
+        /// <summary>
+        /// 検証シーンから、初期化前に生成したUnitへ設定を適用します。
+        /// </summary>
+        private readonly Action<UnitBehavior, UnitInitializeData> _configureUnit;
+
+        /// <summary>
+        /// 通常のローカルゲーム用にユニット生成を準備します。
+        /// </summary>
+        public LocalUnitFactory()
+        {
+        }
+
+        /// <summary>
+        /// 生成したUnitを初期化前に設定する処理を指定します。
+        /// </summary>
+        internal LocalUnitFactory(Action<UnitBehavior, UnitInitializeData> configureUnit)
+        {
+            _configureUnit = configureUnit;
+        }
+#endif
+
         /// <summary>
         /// 指定された初期化情報からユニットを生成します。
         /// </summary>
@@ -51,6 +73,9 @@ namespace PranaTactics.Unit.Networking.Local
                         unitObject,
                         data.CharacterName);
 
+#if UNITY_EDITOR
+                _configureUnit?.Invoke(unitBehavior, data);
+#endif
                 unitBehavior.Instantiate(
                     data);
 

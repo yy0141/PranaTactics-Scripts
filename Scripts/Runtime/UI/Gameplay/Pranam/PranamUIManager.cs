@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using TMPro;
 using UnityEngine;
 
 using PranaTactics.Match;
@@ -22,6 +23,40 @@ namespace PranaTactics.UI.Gameplay
     [DisallowMultipleComponent]
     public sealed class PranamUIManager : MonoBehaviour
     {
+        /// <summary>
+        /// 使用していない視点の背景枠線へ適用する不透明度です。
+        /// </summary>
+        private const float k_InactivePerspectiveBorderAlpha = 0f;
+
+        /// <summary>
+        /// 使用していない視点の見出し文字へ適用する不透明度です。
+        /// </summary>
+        private const float k_InactivePerspectiveLabelAlpha = 0.3f;
+
+        /// <summary>
+        /// Main視点を示す見出し文字です。
+        /// </summary>
+        [SerializeField]
+        private TMP_Text _mainPerspectiveLabel;
+
+        /// <summary>
+        /// Sub視点を示す見出し文字です。
+        /// </summary>
+        [SerializeField]
+        private TMP_Text _subPerspectiveLabel;
+
+        /// <summary>
+        /// Main視点の兵装パネルの背景枠です。
+        /// </summary>
+        [SerializeField]
+        private TacticalHudGraphic _mainPerspectiveBackground;
+
+        /// <summary>
+        /// Sub視点の兵装パネルの背景枠です。
+        /// </summary>
+        [SerializeField]
+        private TacticalHudGraphic _subPerspectiveBackground;
+
         /// <summary>
         /// MainのPranamスロットUI一覧です。
         /// </summary>
@@ -115,6 +150,32 @@ namespace PranaTactics.UI.Gameplay
             }
 
             _selector.Tick();
+        }
+
+        /// <summary>
+        /// 操作Unitの視点切り替え後に、未使用側の背景枠線と見出し文字を薄くします。
+        /// </summary>
+        private void LateUpdate()
+        {
+            UnitManager manager = UnitManager.Instance;
+            MicroUnitBehavior microUnit = manager != null &&
+                manager.TryGetUnit(manager.ControlledUnitId, out UnitBehavior unit)
+                ? unit.GetMicroUnitBehavior()
+                : null;
+            bool hasPerspective = microUnit != null && MatchPhaseManager.Instance != null &&
+                MatchPhaseManager.Instance.CurrentPhase == MatchPhase.Micro;
+            bool isMain = microUnit == null || microUnit.IsMainPranamPerspective;
+            _mainPerspectiveBackground?.SetBorderAlpha(!hasPerspective || isMain ? 1.0f : k_InactivePerspectiveBorderAlpha);
+            _subPerspectiveBackground?.SetBorderAlpha(!hasPerspective || !isMain ? 1.0f : k_InactivePerspectiveBorderAlpha);
+            if (_mainPerspectiveLabel != null)
+            {
+                _mainPerspectiveLabel.alpha = !hasPerspective || isMain ? 1.0f : k_InactivePerspectiveLabelAlpha;
+            }
+
+            if (_subPerspectiveLabel != null)
+            {
+                _subPerspectiveLabel.alpha = !hasPerspective || !isMain ? 1.0f : k_InactivePerspectiveLabelAlpha;
+            }
         }
 
         /// <summary>
@@ -660,6 +721,11 @@ namespace PranaTactics.UI.Gameplay
         /// </returns>
         private static bool CanUpdateSelector()
         {
+            if (UnitManager.Instance?.IsAiSpectatorMode == true)
+            {
+                return false;
+            }
+
             MatchPhaseManager phaseManager =
                 MatchPhaseManager.Instance;
 

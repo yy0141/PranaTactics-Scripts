@@ -6,7 +6,7 @@ namespace PranaTactics.Promo
     /// </summary>
     public sealed class PvPresentation
     {
-        private readonly PvGameplayUiVisibility _visibility = new PvGameplayUiVisibility();
+        private readonly PvGameplayUiVisibility _visibility = new PvGameplayUiVisibility(shouldHideVitals: true);
 
         public bool IsVisible => _visibility.IsVisible;
 
@@ -15,8 +15,17 @@ namespace PranaTactics.Promo
             _visibility.SetVisible(visible);
         }
 
-        public void Refresh()
+        /// <summary>
+        /// 照準を含む撮影UIの一括非表示を切り替えます。
+        /// </summary>
+        public void ToggleAllUi()
         {
+            _visibility.ToggleAllUi();
+        }
+
+        public void Refresh(bool isAimVisible = true)
+        {
+            _visibility.SetAimVisible(isAimVisible);
             _visibility.Refresh();
         }
 

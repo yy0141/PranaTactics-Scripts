@@ -25,7 +25,7 @@ namespace PranaTactics.UI.Screens
     /// </remarks>
     [DisallowMultipleComponent]
     public sealed class CharacterSelectUIManager :
-        CharacterSelectUIManagerBase
+        CharacterSelectUIManagerBase, IOnlineCharacterSelectionView
     {
         /// <summary>
         /// キャラクター情報を再確認する既定間隔です。
@@ -170,11 +170,6 @@ namespace PranaTactics.UI.Screens
         private bool _enableDebugLogging;
 
         /// <summary>
-        /// キャラクター選択画面のタイマーです。
-        /// </summary>
-        private MatchTimer _timer;
-
-        /// <summary>
         /// プレイヤーIDごとのキャラクター表示情報です。
         /// </summary>
         private readonly Dictionary<int, SelectCharacter>
@@ -186,24 +181,6 @@ namespace PranaTactics.UI.Screens
         private readonly List<int> _playerIds = new();
 
         /// <summary>
-        /// チーム情報の同期待ちによって、
-        /// まだUIへ反映できていないキャラクター名です。
-        /// </summary>
-        private readonly Dictionary<int, string>
-            _pendingCharacterNames = new();
-
-        /// <summary>
-        /// 現在UIへ反映済みのキャラクター名です。
-        /// </summary>
-        private readonly Dictionary<int, string>
-            _appliedCharacterNames = new();
-
-        /// <summary>
-        /// オンラインイベントの購読解除処理です。
-        /// </summary>
-        private Action _unregisterOnlineEvents;
-
-        /// <summary>
         /// オンラインサービスの初期化を待つコルーチンです。
         /// </summary>
         private Coroutine _onlineRegistrationCoroutine;
@@ -213,36 +190,7 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private Coroutine _initializationCoroutine;
 
-        /// <summary>
-        /// 次回キャラクター情報を確認する時刻です。
-        /// </summary>
-        private float _nextCharacterPollTime;
-
-        /// <summary>
-        /// ローカルプレイヤーのチームIDです。
-        /// </summary>
-        private int _localTeamId = -1;
-
-        /// <summary>
-        /// ローカルプレイヤーIDです。
-        /// </summary>
-        private int _localPlayerId = -1;
-
-        /// <summary>
-        /// 最後にUIを構築した時点のチームIDです。
-        /// </summary>
-        private int _lastTeamId =
-            int.MinValue;
-
-        /// <summary>
-        /// 最後にUIを構築した時点のルーム内プレイヤー数です。
-        /// </summary>
-        private int _lastPlayerCount = -1;
-
-        /// <summary>
-        /// キャラクターUIスロットの初期構築が完了しているかどうかです。
-        /// </summary>
-        private bool _isUiListBuilt;
+        private OnlineCharacterSelectionPresenter _presenter;
 
         public static CharacterSelectUIManager Instance
         {
@@ -281,6 +229,7 @@ namespace PranaTactics.UI.Screens
 
             Instance =
                 this;
+            _presenter = new OnlineCharacterSelectionPresenter(this, this);
         }
 
         /// <summary>
@@ -303,6 +252,11 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void Start()
         {
+            if (!IsPrimaryInstance)
+            {
+                return;
+            }
+
             SetTimer(
                 _initialSelectionTime);
         }
@@ -312,8 +266,13 @@ namespace PranaTactics.UI.Screens
         /// </summary>
         private void Update()
         {
-            UpdateTimer();
-            PollCharacterSelections();
+            if (!IsPrimaryInstance)
+            {
+                return;
+            }
+
+            _presenter.Tick(Time.deltaTime);
+            _presenter.Poll(Time.unscaledTime, _characterPollInterval);
         }
 
         /// <summary>
@@ -322,7 +281,7 @@ namespace PranaTactics.UI.Screens
         private void OnDisable()
         {
             StopInitializationCoroutines();
-            UnregisterOnlineEvents();
+            _presenter?.Disconnect();
         }
 
         /// <summary>
@@ -332,8 +291,8 @@ namespace PranaTactics.UI.Screens
         protected override void OnDestroy()
         {
             StopInitializationCoroutines();
-            UnregisterOnlineEvents();
-            UnsubscribeTimer();
+            _presenter?.Disconnect();
+            _presenter?.StopTimer();
 
             if (Instance == this)
             {
@@ -342,192 +301,6 @@ namespace PranaTactics.UI.Screens
             }
 
             base.OnDestroy();
-        }
-
-        /// <summary>
-        /// キャラクター選択タイマーを設定します。
-        /// </summary>
-        /// <param name="durationSeconds">
-        /// タイマーの初期秒数です。
-        /// </param>
-        public void SetTimer(
-            int durationSeconds)
-        {
-            UnsubscribeTimer();
-
-            GameFlowManager gameFlowManager =
-                GameFlowManager.Instance;
-
-            if (gameFlowManager != null)
-            {
-                gameFlowManager.SetTimeEnded(
-                    false);
-            }
-
-            int validDuration =
-                Mathf.Max(
-                    0,
-                    durationSeconds);
-
-            _timer =
-                new MatchTimer(
-                    validDuration);
-
-            _timer.TimeEnded +=
-                HandleTimerEnded;
-
-            UpdateTimerText();
-        }
-
-        /// <summary>
-        /// オンラインプレイヤープロパティへ
-        /// キャラクター選択を反映します。
-        /// </summary>
-        protected override bool TryApplyCharacterSelection(
-            UnitParams characterData)
-        {
-            if (characterData == null)
-            {
-                return false;
-            }
-
-            string characterName =
-                characterData.UnitName?.Trim() ??
-                string.Empty;
-
-            if (string.IsNullOrEmpty(
-                    characterName))
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "キャラクター名が空です。",
-                    this);
-
-                return false;
-            }
-
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "オンラインサービスが初期化されていません。",
-                    this);
-
-                return false;
-            }
-
-            SetReadySelectionLocked(
-                false);
-
-            OnlinePlayer localPlayer =
-                OnlinePlayerUtility.GetLocalPlayer();
-
-            if (localPlayer != null)
-            {
-                ApplyLocalSelectionProperties(
-                    localPlayer,
-                    characterName);
-
-                UpdatePlayerCharacter(
-                    localPlayer.PlayerId,
-                    characterName,
-                    true);
-            }
-            else if (onlineService.LocalPlayerId > 0)
-            {
-                UpdatePlayerCharacter(
-                    onlineService.LocalPlayerId,
-                    characterName,
-                    true);
-            }
-            else
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "ローカルプレイヤーIDを取得できません。",
-                    this);
-
-                return false;
-            }
-
-            onlineService.SetLocalPlayerProperties(
-                CreateCharacterSelectionProperties(
-                    characterName));
-
-            if (_enableDebugLogging)
-            {
-                Debug.Log(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "キャラクター選択情報を送信しました。" +
-                    $" Character={characterName}, Ready=False",
-                    this);
-            }
-
-            return true;
-        }
-
-        /// <summary>
-        /// キャラクター名を使用して
-        /// オンラインキャラクター選択を反映します。
-        /// </summary>
-        /// <param name="characterName">
-        /// 選択するキャラクター名です。
-        /// </param>
-        public void SendSelectCharacter(
-            string characterName)
-        {
-            string validCharacterName =
-                characterName?.Trim() ??
-                string.Empty;
-
-            if (string.IsNullOrEmpty(
-                    validCharacterName))
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "キャラクター名が空のため選択できません。",
-                    this);
-
-                return;
-            }
-
-            GameDataRepository repository =
-                GameDataRepository.Instance;
-
-            if (repository == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    $"{nameof(GameDataRepository)}が存在しません。",
-                    this);
-
-                return;
-            }
-
-            UnitParams characterData =
-                repository.GetCharacterData(
-                    validCharacterName);
-
-            if (characterData == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "キャラクターデータが見つかりません。" +
-                    $" Character={validCharacterName}",
-                    this);
-
-                return;
-            }
-
-            if (TryApplyCharacterSelection(
-                    characterData))
-            {
-                SetCharacterSelected(
-                    true);
-            }
         }
 
         /// <summary>
@@ -603,89 +376,12 @@ namespace PranaTactics.UI.Screens
         }
 
         /// <summary>
-        /// タイマーを更新します。
-        /// </summary>
-        private void UpdateTimer()
-        {
-            if (_timer == null)
-            {
-                return;
-            }
-
-            _timer.Tick(
-                Time.deltaTime);
-
-            UpdateTimerText();
-        }
-
-        /// <summary>
-        /// タイマー表示を更新します。
-        /// </summary>
-        private void UpdateTimerText()
-        {
-            if (_timer == null ||
-                _timerText == null)
-            {
-                return;
-            }
-
-            _timerText.SetText(
-                _timer.RemainingTime.ToString());
-        }
-
-        /// <summary>
-        /// キャラクター選択時間の終了通知を処理します。
-        /// </summary>
-        private void HandleTimerEnded()
-        {
-            if (_timer != null)
-            {
-                _timer.TimeEnded -=
-                    HandleTimerEnded;
-
-                _timer =
-                    null;
-            }
-
-            _timerText?.SetText(
-                "0");
-
-            GameFlowManager gameFlowManager =
-                GameFlowManager.Instance;
-
-            if (gameFlowManager != null)
-            {
-                gameFlowManager.SetTimeEnded(
-                    true);
-            }
-
-            TimeEnded?.Invoke();
-        }
-
-        /// <summary>
-        /// 現在のタイマーからイベント購読を解除します。
-        /// </summary>
-        private void UnsubscribeTimer()
-        {
-            if (_timer == null)
-            {
-                return;
-            }
-
-            _timer.TimeEnded -=
-                HandleTimerEnded;
-
-            _timer =
-                null;
-        }
-
-        /// <summary>
         /// オンラインサービスの生成待機を開始します。
         /// </summary>
         private void StartOnlineRegistration()
         {
             if (_onlineRegistrationCoroutine != null ||
-                _unregisterOnlineEvents != null)
+                _presenter.IsConnected)
             {
                 return;
             }
@@ -730,7 +426,7 @@ namespace PranaTactics.UI.Screens
                 yield break;
             }
 
-            RegisterOnlineEvents();
+            _presenter.Connect();
         }
 
         /// <summary>
@@ -740,7 +436,7 @@ namespace PranaTactics.UI.Screens
         private IEnumerator WaitAndInitialize()
         {
             while (isActiveAndEnabled &&
-                !IsReadyToBuildUI())
+                !OnlineCharacterSelectionPresenter.IsReadyToBuildUI())
             {
                 yield return null;
             }
@@ -753,50 +449,9 @@ namespace PranaTactics.UI.Screens
                 yield break;
             }
 
-            RebuildCharacterSlots(
-                "Initial");
+            _presenter.RebuildSlots("Initial");
 
-            ApplyCachedCharacterSelections();
-        }
-
-        /// <summary>
-        /// プレイヤープロパティ変更イベントを購読します。
-        /// </summary>
-        private void RegisterOnlineEvents()
-        {
-            if (_unregisterOnlineEvents != null)
-            {
-                return;
-            }
-
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null)
-            {
-                return;
-            }
-
-            onlineService.PlayerPropertiesChanged +=
-                HandlePlayerPropertiesChanged;
-
-            _unregisterOnlineEvents =
-                () =>
-                {
-                    onlineService.PlayerPropertiesChanged -=
-                        HandlePlayerPropertiesChanged;
-                };
-        }
-
-        /// <summary>
-        /// プレイヤープロパティ変更イベントの購読を解除します。
-        /// </summary>
-        private void UnregisterOnlineEvents()
-        {
-            _unregisterOnlineEvents?.Invoke();
-
-            _unregisterOnlineEvents =
-                null;
+            _presenter.RefreshSelections();
         }
 
         /// <summary>
@@ -820,218 +475,6 @@ namespace PranaTactics.UI.Screens
 
                 _initializationCoroutine =
                     null;
-            }
-        }
-
-        /// <summary>
-        /// キャラクター情報の定期確認を行います。
-        /// </summary>
-        private void PollCharacterSelections()
-        {
-            if (Time.unscaledTime <
-                _nextCharacterPollTime)
-            {
-                return;
-            }
-
-            _nextCharacterPollTime =
-                Time.unscaledTime +
-                Mathf.Max(
-                    0.05f,
-                    _characterPollInterval);
-
-            RebuildUiListIfNeeded(
-                "Poll");
-
-            ApplyCachedCharacterSelections();
-        }
-
-        /// <summary>
-        /// キャラクターUIを構築できる状態かどうかを判定します。
-        /// </summary>
-        /// <returns>
-        /// オンラインルームとローカルプレイヤーが
-        /// 利用可能な場合は<c>true</c>です。
-        /// </returns>
-        private static bool IsReadyToBuildUI()
-        {
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null ||
-                !onlineService.IsInRoom ||
-                onlineService.Players == null ||
-                onlineService.Players.Count == 0 ||
-                onlineService.LocalPlayerId <= 0)
-            {
-                return false;
-            }
-
-            return OnlinePlayerUtility.GetLocalPlayer() !=
-                null;
-        }
-
-        /// <summary>
-        /// チームやプレイヤー構成が変化した場合に、
-        /// キャラクターUI一覧を再構築します。
-        /// </summary>
-        /// <param name="reason">
-        /// 再構築確認を行った理由です。
-        /// </param>
-        private void RebuildUiListIfNeeded(
-            string reason)
-        {
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null ||
-                !onlineService.IsInRoom ||
-                onlineService.Players == null ||
-                onlineService.LocalPlayerId <= 0)
-            {
-                return;
-            }
-
-            int localTeamId =
-                OnlinePlayerUtility.GetTeamId(
-                    onlineService.LocalPlayerId);
-
-            bool requiresRebuild =
-                !_isUiListBuilt ||
-                _lastTeamId != localTeamId ||
-                _lastPlayerCount !=
-                onlineService.Players.Count ||
-                !_characterUIs.ContainsKey(
-                    onlineService.LocalPlayerId);
-
-            if (!requiresRebuild &&
-                localTeamId >= 0)
-            {
-                foreach (OnlinePlayer player in
-                        onlineService.Players)
-                {
-                    int playerTeamId =
-                        OnlinePlayerUtility.GetTeamId(
-                            player.PlayerId);
-
-                    if (playerTeamId ==
-                            localTeamId &&
-                        !_characterUIs.ContainsKey(
-                            player.PlayerId))
-                    {
-                        requiresRebuild =
-                            true;
-
-                        break;
-                    }
-                }
-            }
-
-            if (requiresRebuild)
-            {
-                RebuildCharacterSlots(
-                    reason);
-            }
-        }
-
-        /// <summary>
-        /// ローカルプレイヤーと同じチームのプレイヤーに対応する
-        /// キャラクターUIスロットを構築します。
-        /// </summary>
-        /// <param name="reason">
-        /// UIを再構築する理由です。
-        /// </param>
-        private void RebuildCharacterSlots(
-            string reason)
-        {
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null ||
-                onlineService.Players == null)
-            {
-                return;
-            }
-
-            OnlinePlayer localPlayer =
-                OnlinePlayerUtility.GetLocalPlayer();
-
-            if (localPlayer == null)
-            {
-                return;
-            }
-
-            ClearCharacterSlots();
-
-            _localPlayerId =
-                onlineService.LocalPlayerId;
-
-            _localTeamId =
-                OnlinePlayerUtility.GetTeamId(
-                    _localPlayerId);
-
-            AddCharacterSlot(
-                localPlayer.PlayerId);
-
-            if (_localTeamId >= 0)
-            {
-                List<OnlinePlayer> teammates =
-                    new();
-
-                foreach (OnlinePlayer player in
-                        onlineService.Players)
-                {
-                    if (player.PlayerId ==
-                        _localPlayerId)
-                    {
-                        continue;
-                    }
-
-                    int playerTeamId =
-                        OnlinePlayerUtility.GetTeamId(
-                            player.PlayerId);
-
-                    if (playerTeamId ==
-                        _localTeamId)
-                    {
-                        teammates.Add(
-                            player);
-                    }
-                }
-
-                teammates.Sort(
-                    (left, right) =>
-                        left.PlayerId.CompareTo(
-                            right.PlayerId));
-
-                foreach (OnlinePlayer teammate in
-                        teammates)
-                {
-                    AddCharacterSlot(
-                        teammate.PlayerId);
-                }
-            }
-
-            _lastTeamId =
-                _localTeamId;
-
-            _lastPlayerCount =
-                onlineService.Players.Count;
-
-            _isUiListBuilt =
-                true;
-
-            if (_enableDebugLogging)
-            {
-                Debug.Log(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "キャラクターUI一覧を構築しました。" +
-                    $" Reason={reason}," +
-                    $" LocalPlayerId={_localPlayerId}," +
-                    $" TeamId={_localTeamId}," +
-                    $" UiCount={_characterUIs.Count}," +
-                    $" PlayerCount={onlineService.Players.Count}",
-                    this);
             }
         }
 
@@ -1085,293 +528,7 @@ namespace PranaTactics.UI.Screens
 
             _characterUIs.Clear();
             _playerIds.Clear();
-            _appliedCharacterNames.Clear();
-        }
-
-        /// <summary>
-        /// プレイヤープロパティ変更通知を処理します。
-        /// </summary>
-        /// <param name="targetPlayer">
-        /// プロパティが変更されたプレイヤーです。
-        /// </param>
-        /// <param name="changedProperties">
-        /// 変更されたプロパティです。
-        /// </param>
-        private void HandlePlayerPropertiesChanged(
-            OnlinePlayer targetPlayer,
-            Dictionary<string, object> changedProperties)
-        {
-            if (targetPlayer == null ||
-                changedProperties == null)
-            {
-                return;
-            }
-
-            if (ContainsKeyIgnoreCase(
-                    changedProperties,
-                    NetworkPropertyKeys.TeamId))
-            {
-                RebuildCharacterSlots(
-                    "TeamChanged");
-
-                ApplyCachedCharacterSelections();
-            }
-
-            if (!ContainsKeyIgnoreCase(
-                    changedProperties,
-                    NetworkPropertyKeys.CharacterName))
-            {
-                return;
-            }
-
-            if (!targetPlayer.TryGetProperty(
-                    NetworkPropertyKeys.CharacterName,
-                    out string characterName) ||
-                string.IsNullOrWhiteSpace(
-                    characterName))
-            {
-                return;
-            }
-
-            int localPlayerId =
-                NetworkServiceLocator.Online?
-                    .LocalPlayerId ??
-                -1;
-
-            UpdatePlayerCharacter(
-                targetPlayer.PlayerId,
-                characterName,
-                targetPlayer.PlayerId ==
-                localPlayerId);
-        }
-
-        /// <summary>
-        /// 現在キャッシュされているプレイヤーの
-        /// キャラクター選択をUIへ反映します。
-        /// </summary>
-        private void ApplyCachedCharacterSelections()
-        {
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null ||
-                onlineService.Players == null)
-            {
-                return;
-            }
-
-            foreach (OnlinePlayer player in
-                    onlineService.Players)
-            {
-                if (!player.TryGetProperty(
-                        NetworkPropertyKeys.CharacterName,
-                        out string characterName) ||
-                    string.IsNullOrWhiteSpace(
-                        characterName))
-                {
-                    continue;
-                }
-
-                UpdatePlayerCharacter(
-                    player.PlayerId,
-                    characterName,
-                    player.PlayerId ==
-                    onlineService.LocalPlayerId);
-            }
-
-            if (_pendingCharacterNames.Count == 0)
-            {
-                return;
-            }
-
-            List<KeyValuePair<int, string>>
-                pendingSelections =
-                    new(
-                        _pendingCharacterNames);
-
-            List<int> appliedPlayerIds =
-                new();
-
-            foreach (KeyValuePair<int, string> selection in
-                    pendingSelections)
-            {
-                bool wasApplied =
-                    UpdatePlayerCharacter(
-                        selection.Key,
-                        selection.Value,
-                        selection.Key ==
-                        onlineService.LocalPlayerId);
-
-                if (wasApplied)
-                {
-                    appliedPlayerIds.Add(
-                        selection.Key);
-                }
-            }
-
-            foreach (int playerId in
-                    appliedPlayerIds)
-            {
-                _pendingCharacterNames.Remove(
-                    playerId);
-            }
-        }
-
-        /// <summary>
-        /// 指定されたプレイヤーのキャラクター選択をUIへ反映します。
-        /// </summary>
-        /// <param name="targetPlayerId">
-        /// 対象プレイヤーIDです。
-        /// </param>
-        /// <param name="characterName">
-        /// 選択されたキャラクター名です。
-        /// </param>
-        /// <param name="forceLocal">
-        /// チームIDの同期を待たず、ローカルスロットへ
-        /// 反映する場合は<c>true</c>です。
-        /// </param>
-        /// <returns>
-        /// UIへの反映が完了した場合は<c>true</c>です。
-        /// </returns>
-        private bool UpdatePlayerCharacter(
-            int targetPlayerId,
-            string characterName,
-            bool forceLocal = false)
-        {
-            string validCharacterName =
-                characterName?.Trim() ??
-                string.Empty;
-
-            if (targetPlayerId <= 0 ||
-                string.IsNullOrEmpty(
-                    validCharacterName))
-            {
-                return false;
-            }
-
-            if (_appliedCharacterNames.TryGetValue(
-                    targetPlayerId,
-                    out string appliedName) &&
-                string.Equals(
-                    appliedName,
-                    validCharacterName,
-                    StringComparison.Ordinal))
-            {
-                return true;
-            }
-
-            GameDataRepository repository =
-                GameDataRepository.Instance;
-
-            if (repository == null)
-            {
-                _pendingCharacterNames[
-                    targetPlayerId] =
-                    validCharacterName;
-
-                return false;
-            }
-
-            UnitParams characterData =
-                repository.GetCharacterData(
-                    validCharacterName);
-
-            if (characterData == null)
-            {
-                Debug.LogWarning(
-                    $"{nameof(CharacterSelectUIManager)}: " +
-                    "キャラクターデータが見つかりません。" +
-                    $" Character={validCharacterName}",
-                    this);
-
-                return false;
-            }
-
-            var onlineService =
-                NetworkServiceLocator.Online;
-
-            if (onlineService == null)
-            {
-                return false;
-            }
-
-            int localPlayerId =
-                onlineService.LocalPlayerId;
-
-            if (forceLocal ||
-                targetPlayerId ==
-                localPlayerId)
-            {
-                EnsureLocalCharacterSlot(
-                    localPlayerId);
-
-                int localIndex =
-                    _playerIds.IndexOf(
-                        localPlayerId);
-
-                if (localIndex < 0)
-                {
-                    return false;
-                }
-
-                UpdateCharacterUI(
-                    localPlayerId,
-                    characterData,
-                    localIndex);
-
-                return true;
-            }
-
-            int localTeamId =
-                OnlinePlayerUtility.GetTeamId(
-                    localPlayerId);
-
-            int targetTeamId =
-                OnlinePlayerUtility.GetTeamId(
-                    targetPlayerId);
-
-            if (localTeamId < 0 ||
-                targetTeamId < 0)
-            {
-                _pendingCharacterNames[
-                    targetPlayerId] =
-                    validCharacterName;
-
-                return false;
-            }
-
-            if (localTeamId !=
-                targetTeamId)
-            {
-                return false;
-            }
-
-            if (!_characterUIs.ContainsKey(
-                    targetPlayerId))
-            {
-                RebuildCharacterSlots(
-                    "EnsureTeammateSlot");
-            }
-
-            int index =
-                _playerIds.IndexOf(
-                    targetPlayerId);
-
-            if (index < 0)
-            {
-                _pendingCharacterNames[
-                    targetPlayerId] =
-                    validCharacterName;
-
-                return false;
-            }
-
-            UpdateCharacterUI(
-                targetPlayerId,
-                characterData,
-                index);
-
-            return true;
+            _presenter.ClearApplied();
         }
 
         /// <summary>
@@ -1391,8 +548,7 @@ namespace PranaTactics.UI.Screens
             if (!_characterUIs.ContainsKey(
                     localPlayerId))
             {
-                RebuildCharacterSlots(
-                    "EnsureLocalSlot");
+                _presenter.RebuildSlots("EnsureLocalSlot");
             }
 
             if (!_characterUIs.ContainsKey(
@@ -1451,12 +607,7 @@ namespace PranaTactics.UI.Screens
                         model
                 };
 
-            _appliedCharacterNames[
-                playerId] =
-                characterData.UnitName;
-
-            _pendingCharacterNames.Remove(
-                playerId);
+            _presenter.MarkApplied(playerId, characterData.UnitName);
 
             if (_enableDebugLogging)
             {
@@ -1471,92 +622,98 @@ namespace PranaTactics.UI.Screens
         }
 
         /// <summary>
-        /// ローカルプレイヤーのキャッシュへ
-        /// キャラクター選択とReady解除を反映します。
+        /// 選択タイマーをPresenterへ通知します。
         /// </summary>
-        private static void ApplyLocalSelectionProperties(
-            OnlinePlayer localPlayer,
-            string characterName)
+        public void SetTimer(int durationSeconds)
         {
-            if (localPlayer?.Properties == null)
-            {
-                return;
-            }
-
-            localPlayer.Properties[
-                NetworkPropertyKeys.CharacterName] =
-                characterName;
-
-            localPlayer.Properties[
-                NetworkPropertyKeys.Ready] =
-                false;
-
-            localPlayer.Properties[
-                NetworkPropertyKeys.IsReady] =
-                false;
-
-            localPlayer.Properties[
-                NetworkPropertyKeys.CanStartGame] =
-                false;
+            _presenter.SetTimer(durationSeconds);
         }
 
         /// <summary>
-        /// キャラクター選択時に送信する
-        /// プレイヤープロパティを生成します。
+        /// 選択入力をPresenterへ渡します。
         /// </summary>
-        private static Dictionary<string, object>
-            CreateCharacterSelectionProperties(
-                string characterName)
+        protected override bool TryApplyCharacterSelection(UnitParams characterData)
         {
-            return new Dictionary<string, object>
-            {
-                {
-                    NetworkPropertyKeys.CharacterName,
-                    characterName
-                },
-                {
-                    NetworkPropertyKeys.Ready,
-                    false
-                },
-                {
-                    NetworkPropertyKeys.IsReady,
-                    false
-                },
-                {
-                    NetworkPropertyKeys.CanStartGame,
-                    false
-                }
-            };
+            return _presenter.TrySelect(characterData);
         }
 
         /// <summary>
-        /// Dictionaryに指定されたキーが
-        /// 大文字と小文字を無視して含まれているか確認します。
+        /// 名前による選択入力をPresenterへ渡します。
         /// </summary>
-        private static bool ContainsKeyIgnoreCase(
-            Dictionary<string, object> properties,
-            string key)
+        public void SendSelectCharacter(string characterName)
         {
-            if (properties == null ||
-                string.IsNullOrEmpty(
-                    key))
-            {
-                return false;
-            }
+            _presenter.SelectByName(characterName);
+        }
 
-            foreach (string propertyKey in
-                    properties.Keys)
-            {
-                if (string.Equals(
-                        propertyKey,
-                        key,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
+        bool IOnlineCharacterSelectionView.EnableDebug => _enableDebugLogging;
+        IReadOnlyList<int> IOnlineCharacterSelectionView.PlayerIds => _playerIds;
 
-            return false;
+        /// <summary>
+        /// 部品の表示枠の存在を返します。
+        /// </summary>
+        bool IOnlineCharacterSelectionView.HasSlot(int playerId)
+        {
+            return _characterUIs.ContainsKey(playerId);
+        }
+
+        /// <summary>
+        /// Presenterが決定した順序で表示枠を構成します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.SetRoster(IReadOnlyList<int> playerIds)
+        {
+            ClearCharacterSlots();
+            foreach (int playerId in playerIds)
+            {
+                AddCharacterSlot(playerId);
+            }
+        }
+
+        /// <summary>
+        /// ローカルプレイヤー用の表示枠を確保します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.EnsureLocalSlot(int playerId)
+        {
+            EnsureLocalCharacterSlot(playerId);
+        }
+
+        /// <summary>
+        /// 決定した表示データを描画します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.RenderCharacter(int playerId, UnitParams character, int slot)
+        {
+            UpdateCharacterUI(playerId, character, slot);
+        }
+
+        /// <summary>
+        /// 共通の選択状態へ確定通知を渡します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.SetReadyLocked(bool locked)
+        {
+            SetReadySelectionLocked(locked);
+        }
+
+        /// <summary>
+        /// 共通の選択状態へ選択通知を渡します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.SetSelected(bool selected)
+        {
+            SetCharacterSelected(selected);
+        }
+
+        /// <summary>
+        /// 残り時間を描画します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.RenderTimer(string time)
+        {
+            _timerText?.SetText(time);
+        }
+
+        /// <summary>
+        /// 既存の時間切れ通知を発火します。
+        /// </summary>
+        void IOnlineCharacterSelectionView.NotifyTimeEnded()
+        {
+            TimeEnded?.Invoke();
         }
 
 #if UNITY_EDITOR

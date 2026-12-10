@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 using PranaTactics.Match;
 using PranaTactics.Networking;
@@ -23,7 +24,15 @@ namespace PranaTactics.GameFlow.States
         public override void Enter()
         {
             MatchManager.Instance?.SaveResultSnapshot();
-            NetworkSceneLoader.LoadScene(k_ResultSceneName);
+            if (GameFlowManager.Instance != null && GameFlowManager.Instance.IsSoloPlay)
+            {
+                SceneManager.LoadScene(k_ResultSceneName, LoadSceneMode.Single);
+            }
+            else
+            {
+                NetworkSceneLoader.LoadScene(k_ResultSceneName);
+            }
+
             Cursor.visible = true;
             Cursor.lockState = CursorLockMode.None;
         }

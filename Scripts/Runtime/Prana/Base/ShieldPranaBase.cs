@@ -3,6 +3,7 @@ using UnityEngine;
 using PranaTactics.Audio;
 using PranaTactics.Combat;
 using PranaTactics.Pranam;
+using PranaTactics.Unit;
 
 namespace PranaTactics.Prana
 {
@@ -14,6 +15,11 @@ namespace PranaTactics.Prana
         PranaBase,
         IDamageable
     {
+        /// <summary>
+        /// ユニットのダメージ判定とシールドの外周の間に余裕を設ける倍率です。
+        /// </summary>
+        protected const float k_BodyClearanceMultiplier = 1.1f;
+
         /// <summary>
         /// 弾の方向を有効と判断する最小二乗長です。
         /// </summary>
@@ -94,6 +100,9 @@ namespace PranaTactics.Prana
         }
 
         public virtual bool BlocksFromAllDirections => false;
+
+        public bool CanBlockTrap => IsInitialized && !_isDestroying &&
+            _currentDefense > 0.0f && _elapsedTime < _lifeTime && gameObject.activeInHierarchy;
 
         /// <summary>
         /// シールドの形状と向きから弾を防御できるか判定します。
@@ -212,9 +221,6 @@ namespace PranaTactics.Prana
                     OwnerPlayerId,
                     CombatFeedbackKind.DefenseHit,
                     side));
-                RequestPranaSound(
-                    PranamSoundEvent.Hit,
-                    transform.position);
             }
 
             if (_currentDefense <= 0.0f)
@@ -271,6 +277,22 @@ namespace PranaTactics.Prana
         /// </remarks>
         protected virtual void OnShieldInitialized()
         {
+        }
+
+        /// <summary>
+        /// 追従先のユニットのダメージ判定を包む球の半径を取得します。
+        /// </summary>
+        protected bool TryGetOwnerBodyRadius(out float bodyRadius)
+        {
+            bodyRadius = 0.0f;
+            MicroUnitBehavior owner = GetComponentInParent<MicroUnitBehavior>();
+            if (owner == null || !owner.TryGetShieldBody(out _, out float radius, out Vector3 halfAxis))
+            {
+                return false;
+            }
+
+            bodyRadius = radius + halfAxis.magnitude;
+            return true;
         }
 
         /// <summary>
@@ -361,7 +383,7 @@ namespace PranaTactics.Prana
 
             if (playDestroySound)
             {
-                RequestPranaSound(
+                PlayShieldSound(
                     PranamSoundEvent.Destroy,
                     transform.position);
             }
@@ -377,6 +399,20 @@ namespace PranaTactics.Prana
 
             Destroy(
                 gameObject);
+        }
+
+        /// <summary>
+        /// 罠から各クライアントで生成した防御音はローカル再生し、通常の防御音は同期します。
+        /// </summary>
+        private void PlayShieldSound(PranamSoundEvent soundEvent, Vector3 position)
+        {
+            if (PranamBehavior != null && Context != null && Context.Id < 0)
+            {
+                PranamBehavior.ApplyPranamSound(Context.SoundProfileId, soundEvent, position, transform.forward);
+                return;
+            }
+
+            RequestPranaSound(soundEvent, position);
         }
 
 #if UNITY_EDITOR

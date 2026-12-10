@@ -369,7 +369,7 @@ namespace PranaTactics.Pranam
         /// <summary>
         /// 対象ユニットの表示モデル中央座標を取得します。
         /// </summary>
-        protected static bool TryGetTargetCenterPosition(
+        protected internal static bool TryGetTargetCenterPosition(
             UnitBehavior targetUnit,
             out Vector3 targetPosition)
         {
@@ -483,7 +483,7 @@ namespace PranaTactics.Pranam
                 bool visualStarted =
                     BeginScopeVisual();
 
-                if (!visualStarted)
+                if (!visualStarted && UnitManager.Instance?.IsAiSpectatorMode != true)
                 {
                     CancelAiming();
 
@@ -767,6 +767,23 @@ namespace PranaTactics.Pranam
         }
 
         /// <summary>
+        /// 観戦の切り替えに合わせて、進行中の照準の表示だけを切り替えます。
+        /// </summary>
+        internal void RefreshObservedScope()
+        {
+            if (!IsLocalPlayerOwner())
+            {
+                ResetControlledCameraZoom();
+                return;
+            }
+
+            if ((_isAiming || _isHoldingZoom) && BeginScopeVisual())
+            {
+                UpdateCameraZoom(_currentZoomFieldOfView);
+            }
+        }
+
+        /// <summary>
         /// 照準開始時のUI表示を開始します。
         /// </summary>
         private bool BeginScopeVisual()
@@ -853,7 +870,7 @@ namespace PranaTactics.Pranam
         /// <summary>
         /// 現在の照準処理を中断します。
         /// </summary>
-        private void CancelAiming()
+        public void CancelAiming()
         {
             ResetAimingState();
 
@@ -892,6 +909,10 @@ namespace PranaTactics.Pranam
         /// このスナイパーによる照準表示と
         /// カメラのズームを解除します。
         /// </summary>
+        /// <remarks>
+        /// 自身が開始した表示は、操作対象が別Unitへ移った後も必ず解除します。
+        /// 現在の操作プレイヤー判定を後始末の条件にしません。
+        /// </remarks>
         private void ResetControlledCameraZoom()
         {
             if (!_isControllingCameraZoom)
@@ -899,19 +920,16 @@ namespace PranaTactics.Pranam
                 return;
             }
 
-            if (IsLocalPlayerOwner())
+            if (_scopeController != null &&
+                _pranamData != null &&
+                _pranamData.ScopeProfile != null)
             {
-                if (_scopeController != null &&
-                    _pranamData != null &&
-                    _pranamData.ScopeProfile != null)
-                {
-                    _scopeController.EndAim();
-                }
-                else if (_camera != null)
-                {
-                    _camera.fieldOfView =
-                        _baseCameraFieldOfView;
-                }
+                _scopeController.EndAim();
+            }
+            else if (_camera != null)
+            {
+                _camera.fieldOfView =
+                    _baseCameraFieldOfView;
             }
 
             _isControllingCameraZoom =
@@ -939,7 +957,8 @@ namespace PranaTactics.Pranam
             int playerId,
             Vector3 instantiatePosition,
             Quaternion instantiateRotation,
-            int targetPlayerId)
+            int targetPlayerId,
+            bool usesPalmShot)
         {
             if (!_isInitialized ||
                 _pranamBehavior == null ||
@@ -967,6 +986,7 @@ namespace PranaTactics.Pranam
                     IsMain = _isMain,
                     PranamNumber = _number,
                     TargetPlayerId = targetPlayerId,
+                    UsesPalmShot = usesPalmShot,
 
                     GeneratePosition =
                         instantiatePosition,

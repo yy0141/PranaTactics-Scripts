@@ -14,15 +14,22 @@ namespace PranaTactics.AI.Solo
     /// </summary>
     public sealed class AiMacroPlanner
     {
+        private const int k_BasePlanningSteps = 18;
         /// <summary>
-        /// 従来の探索で許可していた最大移動ステップ数です。
+        /// 交戦経路と予備区間を合わせて確保する移動マス数です。
         /// </summary>
-        private const int k_BaseMaximumPlanningSteps = 12;
+        private const int k_MinimumPlannedSteps = 20;
 
         /// <summary>
-        /// 長距離化後に許可する絶対最大ステップ数です。
+        /// 予備区間の候補を確定する際の探索ノード上限です。
         /// </summary>
-        private const int k_AbsoluteMaximumPlanningSteps = 60;
+        private const int k_ReserveSearchNodes = 256;
+
+        private const int k_MaximumPlanningSteps = 60;
+        internal const int k_ReservedRepositionSteps = 2;
+        private const float k_RevisitPenalty = 12.0f;
+        private const float k_TravelRewardDistance = 24.0f;
+        private const float k_SniperStopUtility = 80.0f;
 
         private struct SearchKey : IEquatable<SearchKey>
         {
@@ -30,9 +37,13 @@ namespace PranaTactics.AI.Solo
 
             public int Step;
 
+            public int ClimbPrana;
+            public int SniperStopCount;
+
             public bool Equals(SearchKey other)
             {
-                return Coordinate == other.Coordinate && Step == other.Step;
+                return Coordinate == other.Coordinate && Step == other.Step && ClimbPrana == other.ClimbPrana &&
+                    SniperStopCount == other.SniperStopCount;
             }
 
             public override bool Equals(object obj)
@@ -44,7 +55,7 @@ namespace PranaTactics.AI.Solo
             {
                 unchecked
                 {
-                    return (Coordinate.GetHashCode() * 397) ^ Step;
+                    return (((Coordinate.GetHashCode() * 397) ^ Step) * 397 ^ ClimbPrana) * 397 ^ SniperStopCount;
                 }
             }
         }
@@ -54,6 +65,9 @@ namespace PranaTactics.AI.Solo
             public SearchKey Key;
 
             public float Cost;
+            public int RevisitCount;
+            public Vector2Int FirstSniperStop;
+            public Vector2Int SecondSniperStop;
         }
 
         private sealed class MinHeap
@@ -147,23 +161,86 @@ namespace PranaTactics.AI.Solo
             private readonly Dictionary<Vector2Int, float> _utilityCache = new Dictionary<Vector2Int, float>();
 
             private readonly bool _isEnabled;
+            private readonly int _sniperTravelSteps;
+            private readonly float _sniperMoveCost;
+            private readonly Vector2Int _start;
 
             public DirectFirePositionEvaluator(
                 AiBoardAdapter board,
                 UnitBehavior self,
                 UnitBehavior target,
                 Vector2Int targetCoordinate,
-                AiWeaponProfile weapon)
+                AiWeaponProfile weapon,
+                Vector2Int start,
+                AiUnitTacticDirective directive)
             {
                 _board = board;
                 _self = self;
                 _target = target;
                 _targetCoordinate = targetCoordinate;
                 _weapon = weapon;
+                _start = start;
                 _isEnabled = _board != null && _self != null && _target != null && _weapon != null &&
                     _weapon.IsUsable &&
                     _weapon.UseMode == AiWeaponUseMode.Attack &&
                     _weapon.VisibilityRequirement == AiVisibilityRequirement.DirectVisible;
+                if (_isEnabled && weapon.WeaponRole == AiUnitRole.Sniper &&
+                    (directive == null || (directive.UseCombatRange && !directive.SuppressWeaponUse &&
+                        !directive.HasTrapPlacement)))
+                {
+                    float phaseSeconds = GameDataRepository.Instance?.GetGameData()?.MicroPhaseDuration ?? 30.0f;
+                    float travelSeconds = Mathf.Max(0.0f, phaseSeconds - 10.0f);
+                    UnitStatus status = self.GetUnitStatus();
+                    _sniperMoveCost = ReadMoveCost(status);
+                    _sniperTravelSteps = Mathf.FloorToInt(status.MoveSpeed * travelSeconds /
+                        Mathf.Max(0.1f, board.GetCellSpacing(start)));
+                }
+            }
+
+            /// <summary>
+            /// 経路に、同じターン中に使える二つまでの狙撃位置を記録します。
+            /// </summary>
+            internal void TrackSniperStop(ref OpenNode next)
+            {
+                if (_sniperTravelSteps < 2 || next.Key.SniperStopCount >= 2 || next.Key.Step > _sniperTravelSteps ||
+                    next.Key.Coordinate == _start)
+                {
+                    return;
+                }
+
+                float neededActionPoints = next.Key.Step * _sniperMoveCost +
+                    (next.Key.SniperStopCount + 1) * _weapon.ActionPointCost;
+                if (neededActionPoints > _self.GetUnitStatus().ActionPoint)
+                {
+                    return;
+                }
+
+                if (next.Key.SniperStopCount == 0 && next.Key.Step > Math.Max(1, _sniperTravelSteps / 2))
+                {
+                    return;
+                }
+
+                if (next.Key.SniperStopCount == 1 && _board.EstimateCellDistance(next.FirstSniperStop, next.Key.Coordinate) <
+                    AiCombatDecisionPolicy.k_SniperRelocationDistance)
+                {
+                    return;
+                }
+
+                if (Evaluate(next.Key.Coordinate) <= 0.0f)
+                {
+                    return;
+                }
+
+                if (next.Key.SniperStopCount == 0)
+                {
+                    next.FirstSniperStop = next.Key.Coordinate;
+                }
+                else
+                {
+                    next.SecondSniperStop = next.Key.Coordinate;
+                }
+
+                next.Key.SniperStopCount++;
             }
 
             public float Evaluate(Vector2Int coordinate)
@@ -191,11 +268,8 @@ namespace PranaTactics.AI.Solo
                     return 0.0f;
                 }
 
-                bool hasClearLine = AiVisibilityEvaluator.CanDirectlySeeFromMapPosition(
-                    _self,
-                    selfPosition,
-                    _target,
-                    targetPosition);
+                bool hasClearLine = AiVisibilityEvaluator.HasClearFireLane(
+                    _self, _target, _weapon, coordinate, _targetCoordinate);
                 float utility = hasClearLine ? k_ClearLineUtility : -k_BlockedLinePenalty;
 
                 _utilityCache[coordinate] = utility;
@@ -240,14 +314,17 @@ namespace PranaTactics.AI.Solo
 
             if (!TryResolvePlanningCoordinate(target, directive, out targetCoordinate))
             {
+                result.Path.Add(start);
+                AppendReserveRoute(result, self, reservations, new AiDangerEvaluator(_board, enemies, self, _difficulty));
                 return result;
             }
 
-            int maximumClimbHeight = ResolveMaximumClimbHeight();
+            int maximumClimbHeight = ResolveMaximumClimbHeight(self);
             string roleId = AiRoleResolver.ResolveRoleId(self);
             AiRoleProfile profile = BuildMovementProfile(
                 self,
                 start,
+                targetCoordinate,
                 roleId,
                 result,
                 out AiWeaponProfile plannedWeapon);
@@ -256,9 +333,11 @@ namespace PranaTactics.AI.Solo
                 self,
                 result.Target,
                 targetCoordinate,
-                plannedWeapon);
-            int maximumSteps = ResolveMaximumSteps(self, profile);
-            int minimumPlannedSteps = ResolveMinimumPlannedSteps(maximumSteps, profile, directive);
+                plannedWeapon,
+                start,
+                directive);
+            int maximumSteps = ResolveMaximumSteps(self, profile, plannedWeapon, directive);
+            float minimumDisplacement = ResolveMinimumPlannedDisplacement(maximumSteps, directive);
             AiDangerEvaluator dangerEvaluator = new AiDangerEvaluator(_board, enemies, self, _difficulty);
             AiTeamEvaluator teamEvaluator = new AiTeamEvaluator(_board, allies);
             var positionUtilities = new Dictionary<Vector2Int, float>();
@@ -274,7 +353,7 @@ namespace PranaTactics.AI.Solo
 
             bestCosts[startKey] = 0f;
             open.Push(new OpenNode { Key = startKey, Cost = 0f });
-            SearchKey fallbackBestKey = startKey;
+            OpenNode fallbackBestNode = new OpenNode { Key = startKey };
             float fallbackBestUtility = EvaluateDestination(
                 start,
                 0,
@@ -289,9 +368,9 @@ namespace PranaTactics.AI.Solo
                 startDanger,
                 directFireEvaluator,
                 positionUtilities);
-            SearchKey preferredBestKey = startKey;
+            OpenNode preferredBestNode = fallbackBestNode;
             float preferredBestUtility = float.NegativeInfinity;
-            bool hasPreferredCandidate = minimumPlannedSteps <= 0;
+            bool hasPreferredCandidate = minimumDisplacement <= 0;
 
             if (hasPreferredCandidate)
             {
@@ -322,18 +401,20 @@ namespace PranaTactics.AI.Solo
                     directive,
                     startDanger,
                     directFireEvaluator,
-                    positionUtilities);
+                    positionUtilities) - current.Key.ClimbPrana * 0.25f - current.RevisitCount * k_RevisitPenalty +
+                    current.Key.SniperStopCount * k_SniperStopUtility;
 
                 if (utility > fallbackBestUtility)
                 {
                     fallbackBestUtility = utility;
-                    fallbackBestKey = current.Key;
+                    fallbackBestNode = current;
                 }
 
-                if (current.Key.Step >= minimumPlannedSteps && utility > preferredBestUtility)
+                if (utility > preferredBestUtility && (minimumDisplacement <= 0 ||
+                    _board.EstimateCellDistance(start, current.Key.Coordinate) >= minimumDisplacement))
                 {
                     preferredBestUtility = utility;
-                    preferredBestKey = current.Key;
+                    preferredBestNode = current;
                     hasPreferredCandidate = true;
                 }
 
@@ -346,13 +427,10 @@ namespace PranaTactics.AI.Solo
                 {
                     int nextStep = current.Key.Step + 1;
 
-                    if (parents.TryGetValue(current.Key, out SearchKey previousKey) &&
-                        neighbor == previousKey.Coordinate)
-                    {
-                        continue;
-                    }
+                    bool isRevisit = RouteContains(current.Key, neighbor, parents);
 
-                    if (!_board.CanStep(current.Key.Coordinate, neighbor, maximumClimbHeight))
+                    if (!_board.CanStep(current.Key.Coordinate, neighbor, maximumClimbHeight) ||
+                        !TryReserveClimbPrana(self, current.Key, neighbor, out int climbPrana))
                     {
                         continue;
                     }
@@ -374,12 +452,10 @@ namespace PranaTactics.AI.Solo
 
                     float danger = dangerEvaluator.Evaluate(neighbor);
                     float movementCost = 1f + danger * 0.025f * profile.DangerWeight;
-                    SearchKey nextKey = new SearchKey
-                    {
-                        Coordinate = neighbor,
-                        Step = nextStep
-                    };
-                    float nextCost = current.Cost + movementCost;
+                    float nextCost = current.Cost + movementCost + (isRevisit ? k_RevisitPenalty : 0.0f);
+                    OpenNode next = CreateNeighborNode(current, neighbor, nextStep, climbPrana, nextCost, isRevisit);
+                    directFireEvaluator.TrackSniperStop(ref next);
+                    SearchKey nextKey = next.Key;
 
                     if (bestCosts.TryGetValue(nextKey, out float oldCost) && oldCost <= nextCost)
                     {
@@ -388,14 +464,19 @@ namespace PranaTactics.AI.Solo
 
                     bestCosts[nextKey] = nextCost;
                     parents[nextKey] = current.Key;
-                    open.Push(new OpenNode { Key = nextKey, Cost = nextCost });
+                    open.Push(next);
                 }
             }
 
-            SearchKey selectedBestKey = hasPreferredCandidate ? preferredBestKey : fallbackBestKey;
+            OpenNode selectedBestNode = hasPreferredCandidate ? preferredBestNode : fallbackBestNode;
             float selectedBestUtility = hasPreferredCandidate ? preferredBestUtility : fallbackBestUtility;
 
-            result.Path.AddRange(ReconstructPath(startKey, selectedBestKey, parents));
+            CompleteRoute(result, startKey, selectedBestNode, parents);
+            if (directive?.HasTrapPlacement != true)
+            {
+                AppendReserveRoute(result, self, reservations, dangerEvaluator);
+            }
+
             result.Utility = selectedBestUtility;
             result.EvaluatedCoordinates = positionUtilities.Count;
 
@@ -464,15 +545,18 @@ namespace PranaTactics.AI.Solo
 
             if (!TryResolvePlanningCoordinate(target, directive, out targetCoordinate))
             {
+                result.Path.Add(start);
+                AppendReserveRoute(result, self, reservations, new AiDangerEvaluator(_board, enemies, self, _difficulty));
                 onCompleted?.Invoke(result);
                 yield break;
             }
 
-            int maximumClimbHeight = ResolveMaximumClimbHeight();
+            int maximumClimbHeight = ResolveMaximumClimbHeight(self);
             string roleId = AiRoleResolver.ResolveRoleId(self);
             AiRoleProfile profile = BuildMovementProfile(
                 self,
                 start,
+                targetCoordinate,
                 roleId,
                 result,
                 out AiWeaponProfile plannedWeapon);
@@ -481,9 +565,11 @@ namespace PranaTactics.AI.Solo
                 self,
                 result.Target,
                 targetCoordinate,
-                plannedWeapon);
-            int maximumSteps = ResolveMaximumSteps(self, profile);
-            int minimumPlannedSteps = ResolveMinimumPlannedSteps(maximumSteps, profile, directive);
+                plannedWeapon,
+                start,
+                directive);
+            int maximumSteps = ResolveMaximumSteps(self, profile, plannedWeapon, directive);
+            float minimumDisplacement = ResolveMinimumPlannedDisplacement(maximumSteps, directive);
             AiDangerEvaluator dangerEvaluator = new AiDangerEvaluator(_board, enemies, self, _difficulty);
             AiTeamEvaluator teamEvaluator = new AiTeamEvaluator(_board, allies);
             var positionUtilities = new Dictionary<Vector2Int, float>();
@@ -499,7 +585,7 @@ namespace PranaTactics.AI.Solo
 
             bestCosts[startKey] = 0.0f;
             open.Push(new OpenNode { Key = startKey, Cost = 0.0f });
-            SearchKey fallbackBestKey = startKey;
+            OpenNode fallbackBestNode = new OpenNode { Key = startKey };
             float fallbackBestUtility = EvaluateDestination(
                 start,
                 0,
@@ -514,9 +600,9 @@ namespace PranaTactics.AI.Solo
                 startDanger,
                 directFireEvaluator,
                 positionUtilities);
-            SearchKey preferredBestKey = startKey;
+            OpenNode preferredBestNode = fallbackBestNode;
             float preferredBestUtility = float.NegativeInfinity;
-            bool hasPreferredCandidate = minimumPlannedSteps <= 0;
+            bool hasPreferredCandidate = minimumDisplacement <= 0;
 
             if (hasPreferredCandidate)
             {
@@ -559,18 +645,20 @@ namespace PranaTactics.AI.Solo
                         directive,
                         startDanger,
                         directFireEvaluator,
-                        positionUtilities);
+                        positionUtilities) - current.Key.ClimbPrana * 0.25f - current.RevisitCount * k_RevisitPenalty +
+                        current.Key.SniperStopCount * k_SniperStopUtility;
 
                     if (utility > fallbackBestUtility)
                     {
                         fallbackBestUtility = utility;
-                        fallbackBestKey = current.Key;
+                        fallbackBestNode = current;
                     }
 
-                    if (current.Key.Step >= minimumPlannedSteps && utility > preferredBestUtility)
+                    if (utility > preferredBestUtility && (minimumDisplacement <= 0 ||
+                        _board.EstimateCellDistance(start, current.Key.Coordinate) >= minimumDisplacement))
                     {
                         preferredBestUtility = utility;
-                        preferredBestKey = current.Key;
+                        preferredBestNode = current;
                         hasPreferredCandidate = true;
                     }
 
@@ -580,13 +668,10 @@ namespace PranaTactics.AI.Solo
                         {
                             int nextStep = current.Key.Step + 1;
 
-                            if (parents.TryGetValue(current.Key, out SearchKey previousKey) &&
-                                neighbor == previousKey.Coordinate)
-                            {
-                                continue;
-                            }
+                            bool isRevisit = RouteContains(current.Key, neighbor, parents);
 
-                            if (!_board.CanStep(current.Key.Coordinate, neighbor, maximumClimbHeight))
+                            if (!_board.CanStep(current.Key.Coordinate, neighbor, maximumClimbHeight) ||
+                                !TryReserveClimbPrana(self, current.Key, neighbor, out int climbPrana))
                             {
                                 continue;
                             }
@@ -608,12 +693,10 @@ namespace PranaTactics.AI.Solo
 
                             float danger = dangerEvaluator.Evaluate(neighbor);
                             float movementCost = 1.0f + danger * 0.025f * profile.DangerWeight;
-                            SearchKey nextKey = new SearchKey
-                            {
-                                Coordinate = neighbor,
-                                Step = nextStep
-                            };
-                            float nextCost = current.Cost + movementCost;
+                            float nextCost = current.Cost + movementCost + (isRevisit ? k_RevisitPenalty : 0.0f);
+                            OpenNode next = CreateNeighborNode(current, neighbor, nextStep, climbPrana, nextCost, isRevisit);
+                            directFireEvaluator.TrackSniperStop(ref next);
+                            SearchKey nextKey = next.Key;
 
                             if (bestCosts.TryGetValue(nextKey, out float oldCost) && oldCost <= nextCost)
                             {
@@ -622,7 +705,7 @@ namespace PranaTactics.AI.Solo
 
                             bestCosts[nextKey] = nextCost;
                             parents[nextKey] = current.Key;
-                            open.Push(new OpenNode { Key = nextKey, Cost = nextCost });
+                            open.Push(next);
                         }
                     }
                 }
@@ -638,10 +721,15 @@ namespace PranaTactics.AI.Solo
                 }
             }
 
-            SearchKey selectedBestKey = hasPreferredCandidate ? preferredBestKey : fallbackBestKey;
+            OpenNode selectedBestNode = hasPreferredCandidate ? preferredBestNode : fallbackBestNode;
             float selectedBestUtility = hasPreferredCandidate ? preferredBestUtility : fallbackBestUtility;
 
-            result.Path.AddRange(ReconstructPath(startKey, selectedBestKey, parents));
+            CompleteRoute(result, startKey, selectedBestNode, parents);
+            if (directive?.HasTrapPlacement != true)
+            {
+                AppendReserveRoute(result, self, reservations, dangerEvaluator);
+            }
+
             result.Utility = selectedBestUtility;
             result.EvaluatedCoordinates = positionUtilities.Count;
             onCompleted?.Invoke(result);
@@ -654,6 +742,7 @@ namespace PranaTactics.AI.Solo
         private AiRoleProfile BuildMovementProfile(
             UnitBehavior self,
             Vector2Int start,
+            Vector2Int targetCoordinate,
             string roleId,
             AiUnitPlan result,
             out AiWeaponProfile plannedWeapon)
@@ -664,7 +753,9 @@ namespace PranaTactics.AI.Solo
                 self,
                 roleId,
                 cellSpacing,
-                out plannedWeapon);
+                out plannedWeapon,
+                _board.EstimateCellDistance(start, targetCoordinate) * cellSpacing,
+                preferSniper: true);
 
             if (result != null)
             {
@@ -674,6 +765,8 @@ namespace PranaTactics.AI.Solo
                     roleId).LegacyRole;
                 result.PlannedWeaponRoleId = plannedWeapon != null ? plannedWeapon.WeaponRoleId : roleId;
                 result.PlannedWeaponName = plannedWeapon != null ? plannedWeapon.DisplayName : string.Empty;
+                result.SniperActionPointCost = plannedWeapon?.WeaponRole == AiUnitRole.Sniper
+                    ? plannedWeapon.ActionPointCost : 0;
             }
 
             return profile;
@@ -714,7 +807,7 @@ namespace PranaTactics.AI.Solo
                 ? Mathf.Max(0, Mathf.Max(1, directive.MinimumRepositionSteps) - steps) *
                     Mathf.Max(1.0f, directive.RepositionWeight)
                 : 0.0f;
-            return utility - steps * profile.MovementWeight - repositionPenalty;
+            return utility - steps * Mathf.Max(1.0f, profile.MovementWeight) - repositionPenalty;
         }
 
         /// <summary>
@@ -803,8 +896,25 @@ namespace PranaTactics.AI.Solo
                 directFirePositionUtility > 0.0f,
                 directive != null && directive.ForceReposition);
 
-            return rangeUtility + highGroundUtility + formationUtility + repositionUtility +
-                directFirePositionUtility - danger * profile.DangerWeight * dangerMultiplier;
+            float trapPlacementUtility = directive != null && directive.HasTrapPlacement &&
+                coordinate == directive.TrapCoordinate ? 90.0f : 0.0f;
+            float travelReward = useCombatRange && directive?.HasTrapPlacement != true
+                ? Mathf.Min(_board.EstimateCellDistance(start, coordinate), k_TravelRewardDistance) * 8.0f
+                : 0.0f;
+            float sniperPositionPenalty = useCombatRange &&
+                self.SniperShotCount >= AiCombatDecisionPolicy.k_SniperShotsBeforeRelocation &&
+                self.SniperFiringCell is Vector2Int firingCell
+                ? Mathf.Max(0.0f, AiCombatDecisionPolicy.k_SniperRelocationDistance -
+                    _board.EstimateCellDistance(firingCell, coordinate)) * 18.0f
+                : 0.0f;
+            bool canPursueAltitude = directive == null || (!directive.HasTrapPlacement && !directive.SuppressWeaponUse &&
+                (!directive.HasTargetCoordinate || directive.UseCombatRange));
+            bool withinAltitudeApproach = distanceToTarget <= profile.PreferredMaximumCells + 3.0f;
+            float altitudeUtility = canPursueAltitude && withinAltitudeApproach
+                ? AiOptionTacticsPolicy.EvaluateAltitudePosition(self.NormalMaximumClimbStep, self.MaximumClimbStep,
+                    startFloor, destinationFloor, _board.GetFloor(target), isNearCombatBand, danger) : 0.0f;
+            return trapPlacementUtility + rangeUtility + highGroundUtility + altitudeUtility + formationUtility + repositionUtility +
+                directFirePositionUtility + travelReward - sniperPositionPenalty - danger * profile.DangerWeight * dangerMultiplier;
         }
 
         /// <summary>
@@ -918,80 +1028,275 @@ namespace PranaTactics.AI.Solo
         }
 
         /// <summary>
-        /// 武器用ActionPointを増やさず，Macro経路だけを
-        /// ロール定義の倍率で長距離化します。
+        /// 探索中の経路から、新しい候補に再訪回数と狙撃位置を引き継ぎます。
         /// </summary>
-        private static int ResolveMaximumSteps(UnitBehavior unit, AiRoleProfile profile)
+        private static OpenNode CreateNeighborNode(OpenNode current, Vector2Int coordinate, int step, int climbPrana,
+            float cost, bool isRevisit)
         {
-            object status = unit.GetUnitStatus();
-            float actionPoint = AiReflection.ReadFloat(
-                status,
-                5f,
-                "ActionPoint",
-                "InitialProactiveness",
-                "CurrentActionPoint",
-                "_actionPoint");
-            float moveCost = AiReflection.ReadFloat(
-                status,
-                1.0f,
-                "MoveProactivenessCost",
-                "MovementCost",
-                "MoveCost",
-                "_moveProactivenessCost");
-            int baseSteps;
-
-            if (moveCost > 0.001f)
+            return new OpenNode
             {
-                baseSteps = Mathf.FloorToInt(Mathf.Max(0.0f, actionPoint) / moveCost);
-            }
-            else
-            {
-                baseSteps = Mathf.FloorToInt(Mathf.Max(1.0f, actionPoint));
-            }
-
-            baseSteps = Mathf.Clamp(baseSteps, 1, k_BaseMaximumPlanningSteps);
-            float multiplier = profile != null ? profile.PathLengthMultiplier : 3.0f;
-
-            return Mathf.Clamp(
-                Mathf.CeilToInt(baseSteps * Mathf.Max(3.0f, multiplier)),
-                3,
-                k_AbsoluteMaximumPlanningSteps);
+                Key = new SearchKey
+                {
+                    Coordinate = coordinate,
+                    Step = step,
+                    ClimbPrana = climbPrana,
+                    SniperStopCount = current.Key.SniperStopCount
+                },
+                Cost = cost,
+                RevisitCount = current.RevisitCount + (isRevisit ? 1 : 0),
+                FirstSniperStop = current.FirstSniperStop,
+                SecondSniperStop = current.SecondSniperStop
+            };
         }
 
         /// <summary>
-        /// 最終目的地を必達にはせず，Micro中に経路が尽きにくい
-        /// 最低計画長を求めます。
+        /// マクロで確定した経路と、その経路上で使用する狙撃位置を記録します。
         /// </summary>
-        private static int ResolveMinimumPlannedSteps(
-            int maximumSteps,
-            AiRoleProfile profile,
-            AiUnitTacticDirective directive)
+        private static void CompleteRoute(AiUnitPlan plan, SearchKey start, OpenNode destination,
+            Dictionary<SearchKey, SearchKey> parents)
         {
-            float usageRatio = profile != null ? profile.MinimumPathUsageRatio : 1.0f;
-            int minimumSteps = Mathf.CeilToInt(Mathf.Max(0, maximumSteps) * Mathf.Clamp01(usageRatio));
-
-            if (directive != null && directive.ForceReposition)
+            plan.Path.AddRange(ReconstructPath(start, destination.Key, parents));
+            if (destination.Key.SniperStopCount > 0)
             {
-                minimumSteps = Mathf.Max(minimumSteps, directive.MinimumRepositionSteps);
+                plan.SniperPositions.Add(destination.FirstSniperStop);
             }
 
-            return Mathf.Clamp(minimumSteps, 0, Mathf.Max(0, maximumSteps));
+            if (destination.Key.SniperStopCount > 1)
+            {
+                plan.SniperPositions.Add(destination.SecondSniperStop);
+            }
         }
 
-        private static int ResolveMaximumClimbHeight()
+        /// <summary>
+        /// 確定した交戦経路の先に、行動力と盤面の制約を満たす予備区間を確保します。
+        /// </summary>
+        /// <param name="reservedActionPoints">
+        /// 罠の設置など、元の作戦を実行するために必須の行動力です。
+        /// </param>
+        internal void AppendReserveRoute(AiUnitPlan plan, UnitBehavior self, AiReservationTable reservations,
+            AiDangerEvaluator danger, int reservedActionPoints = 0)
         {
-            object unitData = GameDataRepository.Instance != null ? GameDataRepository.Instance.GetUnitData() : null;
+            int originalCount = plan.Path.Count;
+            if (originalCount == 0 || originalCount > k_MinimumPlannedSteps)
+            {
+                return;
+            }
 
-            return Mathf.Max(
-                0,
-                AiReflection.ReadInt(
-                unitData,
-                2,
-                "CAN_MOVE_STEP",
-                "CanMoveStep",
-                "MaximumClimbHeight",
-                "_canMoveStep",
-                "_maximumClimbHeight"));
+            UnitStatus status = self.GetUnitStatus();
+            float moveCost = ReadMoveCost(status);
+            float moveBudget = Mathf.Max(0.0f, status.ActionPoint - reservedActionPoints);
+            int goalSteps = moveCost > 0.001f
+                ? Mathf.FloorToInt(Mathf.Min(k_MinimumPlannedSteps, moveBudget / moveCost))
+                : k_MinimumPlannedSteps;
+            if (originalCount > goalSteps)
+            {
+                return;
+            }
+
+            var visits = new Dictionary<Vector2Int, int>();
+            SearchKey current = new SearchKey { Coordinate = plan.Path[0] };
+            foreach (Vector2Int cell in plan.Path)
+            {
+                if (current.Step > 0)
+                {
+                    if (!TryReserveClimbPrana(self, current, cell, out int climbPrana))
+                    {
+                        return;
+                    }
+
+                    current.ClimbPrana = climbPrana;
+                }
+
+                visits.TryGetValue(cell, out int visitCount);
+                visits[cell] = visitCount + 1;
+                current.Coordinate = cell;
+                current.Step++;
+            }
+
+            current.Step--;
+            var best = new List<Vector2Int>(plan.Path);
+            int maximumClimbHeight = ResolveMaximumClimbHeight(self);
+            int remainingNodes = k_ReserveSearchNodes;
+            if (!TryExtendRoute(plan.Path, best, visits, current, goalSteps, 0, maximumClimbHeight,
+                    self, reservations, danger, ref remainingNodes))
+            {
+                remainingNodes = k_ReserveSearchNodes;
+                TryExtendRoute(plan.Path, best, visits, current, goalSteps, 1, maximumClimbHeight,
+                    self, reservations, danger, ref remainingNodes);
+            }
+
+            plan.ReserveRouteSteps = best.Count - originalCount;
+            for (int i = originalCount; i < best.Count; i++)
+            {
+                plan.Path.Add(best[i]);
+            }
+        }
+
+        /// <summary>
+        /// 残り予算の範囲で未訪問マスを優先し、行き止まりでは別の分岐を探索します。
+        /// </summary>
+        private bool TryExtendRoute(List<Vector2Int> path, List<Vector2Int> best, Dictionary<Vector2Int, int> visits,
+            SearchKey current, int goalSteps, int allowedPriorVisits, int maximumClimbHeight, UnitBehavior self,
+            AiReservationTable reservations, AiDangerEvaluator danger, ref int remainingNodes)
+        {
+            if (path.Count > best.Count)
+            {
+                best.Clear();
+                best.AddRange(path);
+            }
+
+            if (current.Step >= goalSteps)
+            {
+                return true;
+            }
+
+            if (remainingNodes-- <= 0)
+            {
+                return false;
+            }
+
+            var candidates = new List<(SearchKey Key, int Visits, float Danger)>();
+            int nextStep = current.Step + 1;
+            foreach (Vector2Int cell in _board.GetNeighbors(current.Coordinate))
+            {
+                visits.TryGetValue(cell, out int visitCount);
+                if (visitCount > allowedPriorVisits || !_board.CanStep(current.Coordinate, cell, maximumClimbHeight) ||
+                    _board.IsOccupied(cell, self) ||
+                    reservations?.IsMoveReserved(nextStep, current.Coordinate, cell, self.PlayerId) == true ||
+                    !TryReserveClimbPrana(self, current, cell, out int climbPrana))
+                {
+                    continue;
+                }
+
+                var key = new SearchKey { Coordinate = cell, Step = nextStep, ClimbPrana = climbPrana };
+                candidates.Add((key, visitCount, danger.Evaluate(cell)));
+            }
+
+            candidates.Sort((left, right) =>
+            {
+                int byVisits = left.Visits.CompareTo(right.Visits);
+                return byVisits != 0 ? byVisits : left.Danger.CompareTo(right.Danger);
+            });
+
+            foreach (var candidate in candidates)
+            {
+                Vector2Int cell = candidate.Key.Coordinate;
+                visits[cell] = candidate.Visits + 1;
+                path.Add(cell);
+                bool reachedGoal = TryExtendRoute(path, best, visits, candidate.Key, goalSteps, allowedPriorVisits,
+                    maximumClimbHeight, self, reservations, danger, ref remainingNodes);
+                path.RemoveAt(path.Count - 1);
+                visits[cell] = candidate.Visits;
+                if (reachedGoal)
+                {
+                    return true;
+                }
+
+                if (remainingNodes <= 0)
+                {
+                    break;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// 同じ経路ですでに通った座標への再訪を検出します。
+        /// </summary>
+        private static bool RouteContains(SearchKey current, Vector2Int coordinate,
+            Dictionary<SearchKey, SearchKey> parents)
+        {
+            while (current.Coordinate != coordinate)
+            {
+                if (!parents.TryGetValue(current, out SearchKey parent))
+                {
+                    return false;
+                }
+
+                current = parent;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 現在のターンで支払える行動力から、攻撃と射撃位置変更の予算を残します。
+        /// </summary>
+        private static int ResolveMaximumSteps(UnitBehavior unit, AiRoleProfile profile, AiWeaponProfile plannedWeapon,
+            AiUnitTacticDirective directive)
+        {
+            UnitStatus status = unit.GetUnitStatus();
+            float actionPoint = Mathf.Max(0.0f, status.ActionPoint);
+            float moveCost = ReadMoveCost(status);
+            int searchLimit = Mathf.Clamp(Mathf.CeilToInt(k_BasePlanningSteps * profile.PathLengthMultiplier),
+                k_BasePlanningSteps, k_MaximumPlanningSteps);
+            if (moveCost <= 0.001f)
+            {
+                return searchLimit;
+            }
+
+            float attackCost = directive?.SuppressWeaponUse != true ? plannedWeapon?.ActionPointCost ?? 0 : 0;
+            int minimumMoves = plannedWeapon?.WeaponRole == AiUnitRole.Sniper ? 1 : k_ReservedRepositionSteps + 1;
+            float attackReserve = actionPoint >= attackCost * 2.0f + minimumMoves * moveCost
+                ? attackCost * 2.0f : attackCost;
+            float movementBudget = Mathf.Max(0.0f, actionPoint - attackReserve);
+            int affordableSteps = Mathf.FloorToInt(movementBudget / moveCost);
+            int reserve = directive?.HasTrapPlacement == true || directive?.ForceReposition == true
+                ? 0
+                : Math.Min(k_ReservedRepositionSteps, Mathf.Max(0, affordableSteps - 1));
+            return Mathf.Clamp(affordableSteps - reserve, 0, searchLimit);
+        }
+
+        /// <summary>
+        /// ユニットの1マス分の移動行動力を取得します。
+        /// </summary>
+        private static float ReadMoveCost(UnitStatus status)
+        {
+            return AiReflection.ReadFloat(status, 1.0f,
+                "MoveProactivenessCost", "MovementCost", "MoveCost", "_moveProactivenessCost");
+        }
+
+        /// <summary>
+        /// 位置変更を指示された場合だけ、歩数ではなく開始地点からの移動量を優先します。
+        /// </summary>
+        private static float ResolveMinimumPlannedDisplacement(int maximumSteps, AiUnitTacticDirective directive)
+        {
+            if (directive?.ForceReposition != true || maximumSteps == 0)
+            {
+                return 0.0f;
+            }
+
+            return Mathf.Min(maximumSteps, Mathf.Max(1.0f, directive.MinimumRepositionSteps * 0.5f));
+        }
+
+        /// <summary>
+        /// アルトゥスを使う登坂の累積消費を計上し、途中で不足する経路を除外します。
+        /// </summary>
+        private bool TryReserveClimbPrana(UnitBehavior self, SearchKey current, Vector2Int destination, out int reserved)
+        {
+            reserved = current.ClimbPrana;
+            if (!self.TryGetHopperClimbCost(_board.GetFloor(current.Coordinate), _board.GetFloor(destination),
+                false, out int cost))
+            {
+                return false;
+            }
+            long total = (long)reserved + cost;
+            if (total > int.MaxValue || (total > 0 && !AiOptionTacticsPolicy.CanSpend(0, 0,
+                self.GetUnitStatus().CurrentHealth, self.GetUnitStatus().MaxHealth, total, 0)))
+            {
+                return false;
+            }
+            reserved = (int)total;
+            return true;
+        }
+
+        /// <summary>
+        /// このUnitの装備と現在のプラーナを反映した登坂上限を取得します。
+        /// </summary>
+        private static int ResolveMaximumClimbHeight(UnitBehavior unit)
+        {
+            return unit != null ? unit.MaximumClimbStep : 2;
         }
     }
 }

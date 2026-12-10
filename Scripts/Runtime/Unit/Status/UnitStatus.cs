@@ -56,6 +56,11 @@ namespace PranaTactics.Unit
         private float _maxHealth;
 
         /// <summary>
+        /// AI補正前の最大HPです。補正を適用していないUnitでは値を持ちません。
+        /// </summary>
+        private float? _unscaledMaxHealth;
+
+        /// <summary>
         /// ユニットの現在の積極性です。
         /// </summary>
         private int _proactiveness;
@@ -142,6 +147,7 @@ namespace PranaTactics.Unit
         public float CurrentHealth => _currentHealth;
 
         public float MaxHealth => _maxHealth;
+        internal float WeaponPowerMultiplier { get; private set; } = 1.0f;
 
         public float HealthRate
         {
@@ -333,6 +339,37 @@ namespace PranaTactics.Unit
             _currentHealth = Mathf.Min(
                 _currentHealth,
                 _maxHealth);
+        }
+
+        /// <summary>
+        /// 生成時の最大HP、現在HPと兵装の攻撃力・防御力にソロAI用の倍率を適用します。
+        /// </summary>
+        internal void ApplyInitialAiCombatMultipliers(float healthMultiplier, float weaponPowerMultiplier)
+        {
+            _unscaledMaxHealth = _maxHealth;
+            SetMaxHealth(_maxHealth * healthMultiplier, restoreHealth: true);
+            WeaponPowerMultiplier = weaponPowerMultiplier;
+        }
+
+        /// <summary>
+        /// AI補正を解除し、引き継ぎ前に減っていたHPの量を維持します。
+        /// </summary>
+        /// <remarks>
+        /// 最大HPを戻すと現在HPが0以下になる場合は、生存した状態で引き継ぐためHP1にします。
+        /// </remarks>
+        internal void RestorePlayerCombatStats()
+        {
+            if (!_unscaledMaxHealth.HasValue)
+            {
+                return;
+            }
+
+            float missingHealth = _maxHealth - _currentHealth;
+            float restoredHealth = _unscaledMaxHealth.Value - missingHealth;
+            SetMaxHealth(_unscaledMaxHealth.Value);
+            SetHealth(restoredHealth > 0.0f ? restoredHealth : 1.0f);
+            WeaponPowerMultiplier = 1.0f;
+            _unscaledMaxHealth = null;
         }
 
         /// <summary>

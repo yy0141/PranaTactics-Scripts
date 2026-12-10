@@ -13,15 +13,16 @@ namespace PranaTactics.UI.Screens
     /// <summary>
     /// 起動時に全カテゴリを生成し、以後は表示と値だけを更新します。
     /// </summary>
-    public sealed class SettingsScreenView : IDisposable
+    [DisallowMultipleComponent]
+    public sealed class SettingsScreenView : MonoBehaviour, IDisposable
     {
-        private readonly SettingsPresenter _presenter;
+        private SettingsPresenter _presenter;
 
-        private readonly SettingsUiElements _elements;
+        private SettingsUiElements _elements;
 
-        private readonly SettingsControlFactory _factory;
+        private SettingsControlFactory _factory;
 
-        private readonly SettingsKeyCapture _keyCapture;
+        private SettingsKeyCapture _keyCapture;
 
         private readonly List<GameObject> _pages = new List<GameObject>();
 
@@ -32,27 +33,35 @@ namespace PranaTactics.UI.Screens
         private TMP_Text _status;
 
         private Button _backButton;
+        private UiSubscription _valueChanges;
 
         public RectTransform Root
         {
-            get;
+            get; private set;
         }
 
-        public SettingsScreenView(Transform parent, TMP_FontAsset font, SettingsViewDefinition definition,
+        /// <summary>
+        /// 表示ルートへViewを配置し、既存の定義から部品を構築します。
+        /// </summary>
+        public static SettingsScreenView Create(Transform parent, TMP_FontAsset font, SettingsViewDefinition definition,
+            SettingsPresenter presenter, Action close, Action back)
+        {
+            var elements = new SettingsUiElements(font);
+            RectTransform root = elements.Panel("SettingsScreen", parent, new Color(0.035f, 0.055f, 0.09f, 0.995f)).rectTransform;
+            SettingsScreenView view = root.gameObject.AddComponent<SettingsScreenView>();
+            view.Initialize(font, definition, presenter, close, back);
+            return view;
+        }
+
+        /// <summary>
+        /// ルートの表示部品を初期化します。
+        /// </summary>
+        private void Initialize(TMP_FontAsset font, SettingsViewDefinition definition,
             SettingsPresenter presenter, Action close, Action back)
         {
             _presenter = presenter;
             _elements = new SettingsUiElements(font);
-            Image background = _elements.Panel(
-                "SettingsScreen",
-                parent,
-                new Color(
-                0.035f,
-                0.055f,
-                0.09f,
-                0.995f));
-
-            Root = background.rectTransform;
+            Root = (RectTransform)transform;
             SettingsUiElements.Stretch(Root);
             _keyCapture = new SettingsKeyCapture();
             _factory = new SettingsControlFactory(_elements, presenter, _keyCapture, Root);
@@ -168,7 +177,9 @@ namespace PranaTactics.UI.Screens
                 0,
                 -18));
             _backButton.onClick.AddListener(() => back());
-            _presenter.ValuesChanged += Refresh;
+            _valueChanges = new UiSubscription(handler => _presenter.ValuesChanged += handler,
+                handler => _presenter.ValuesChanged -= handler, Refresh);
+            _valueChanges.Connect();
             ConfigureVisibility(false);
             SelectPage(0);
             Root.gameObject.SetActive(false);
@@ -364,10 +375,35 @@ namespace PranaTactics.UI.Screens
             return _presenter.Save();
         }
 
+        /// <summary>
+        /// 再表示時に値の通知を再接続します。
+        /// </summary>
+        private void OnEnable()
+        {
+            _valueChanges?.Connect();
+        }
+
+        /// <summary>
+        /// 非表示中の通知とキー入力待機を解除します。
+        /// </summary>
+        private void OnDisable()
+        {
+            _keyCapture?.Cancel();
+            _valueChanges?.Dispose();
+        }
+
+        /// <summary>
+        /// 生成した画面自身の破棄でも購読と入力待機を解放します。
+        /// </summary>
+        private void OnDestroy()
+        {
+            Dispose();
+        }
+
         public void Dispose()
         {
-            _keyCapture.Dispose();
-            _presenter.ValuesChanged -= Refresh;
+            _keyCapture?.Dispose();
+            _valueChanges?.Dispose();
         }
     }
 }

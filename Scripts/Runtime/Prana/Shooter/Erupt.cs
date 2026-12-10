@@ -28,14 +28,20 @@ namespace PranaTactics.Prana
 
             if (Context.Explosion == null)
             {
-                if (Definition is not ShooterPranamData data || data.Explosion == null)
+                ShooterExplosionSettings explosion = Definition switch
+                {
+                    ShooterPranamData shooter => shooter.Explosion,
+                    GunnerPranamData gunner => gunner.Explosion,
+                    _ => null
+                };
+                if (explosion == null || !explosion.Enabled)
                 {
                     Debug.LogError("イラプトの爆発設定データが設定されていません。", this);
                     DestroyLocally();
                     return;
                 }
 
-                Context.Explosion = data.Explosion.CreateSnapshot();
+                Context.Explosion = explosion.CreateSnapshot();
             }
 
             if (!TrySetCommonScatterPosition())

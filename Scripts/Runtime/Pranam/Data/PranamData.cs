@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.Serialization;
+using UnityEngine.Video;
 
 using PranaTactics.Audio;
 
@@ -94,11 +95,19 @@ namespace PranaTactics.Pranam
         [SerializeField]
         private Sprite _profileSprite;
 
+        /// <summary>
+        /// 兵装プロフィールで自動ループ再生する無音の使用動画です。
+        /// </summary>
+        [SerializeField]
+        private VideoClip _profileVideo;
+
         public string ProfileEnglishName => _profileEnglishName;
 
         public string ProfileSummary => _profileSummary;
 
         public Sprite ProfileSprite => _profileSprite != null ? _profileSprite : _icon;
+
+        public VideoClip ProfileVideo => _profileVideo;
 
         /// <summary>
         /// プラーナム使用時のサウンド設定です。
